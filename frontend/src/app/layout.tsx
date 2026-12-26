@@ -1,8 +1,11 @@
 import type { Metadata } from "next";
+import Link from "next/link";
+import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Golden Hour (SIMULATED)",
-  description: "Emergency dispatcher decision-support coordination layer — simulated prototype.",
+  description:
+    "Emergency dispatcher decision-support coordination layer — simulated prototype.",
 };
 
 export default function RootLayout({
@@ -12,22 +15,24 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
-      <body style={{ fontFamily: "system-ui, sans-serif", margin: 0, padding: 0 }}>
-        <div
-          style={{
-            background: "#fef3c7",
-            color: "#92400e",
-            padding: "8px 16px",
-            fontSize: "13px",
-            fontWeight: 600,
-            borderBottom: "1px solid #fcd34d",
-          }}
-        >
-          SIMULATED DATA — Decision-support prototype. Does not replace 112 / CATS / emergency services.
+      <body>
+        <div className="sim-banner">
+          SIMULATED DATA — Decision-support prototype. Does not replace 112 / CATS /
+          emergency services. No patient PII stored.
         </div>
-        <main style={{ padding: "24px", maxWidth: "960px", margin: "0 auto" }}>
-          {children}
-        </main>
+        <nav className="top-nav" aria-label="Primary">
+          <Link href="/" className="top-nav-brand">
+            Golden Hour · SIMULATED
+          </Link>
+          <div className="top-nav-links">
+            <Link href="/caller">Caller</Link>
+            <Link href="/crew">Crew (START)</Link>
+            <Link href="/hospital">Hospital</Link>
+            <Link href="/command">Command Map</Link>
+            <Link href="/replay">Replay</Link>
+          </div>
+        </nav>
+        <main className="container">{children}</main>
       </body>
     </html>
   );
