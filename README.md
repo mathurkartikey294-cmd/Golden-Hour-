@@ -27,7 +27,10 @@ Intake (text / buttons)
 - **Attishay:** `ai/intake.py`, `ai/hazard.py`, `frontend/` (`caller`, `crew`, `hospital`, `command`, `replay`) *(reviewed & merged by Kartikey; do NOT self-merge)*
 - **Shared:** `contracts/schemas.py`, `contracts/examples/*.json` *(requires approval from all 3 members)*
 
-See [AGENTS.md](AGENTS.md) for all hard rules and workflow, [docs/TASKS.md](docs/TASKS.md) for the task board, and [docs/CONTRACTS.md](docs/CONTRACTS.md) for schemas and API definitions.
+See [AGENTS.md](AGENTS.md) for all hard rules and workflow, [CONTRIBUTING.md](CONTRIBUTING.md) for the quick PR guide, [docs/TASKS.md](docs/TASKS.md) for the task board, [docs/CONTRACTS.md](docs/CONTRACTS.md) for schemas and API definitions, [docs/DATA_POLICY.md](docs/DATA_POLICY.md) for privacy/data rules, and [THIRD_PARTY.md](THIRD_PARTY.md) for licenses & attribution.
+
+## License
+Code in this repository is licensed under the [MIT License](LICENSE). Third-party libraries, map/routing services, and external content keep their own terms (see [THIRD_PARTY.md](THIRD_PARTY.md)).
 
 ## Quick Setup
 ```bash

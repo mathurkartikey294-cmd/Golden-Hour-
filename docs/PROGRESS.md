@@ -31,3 +31,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
 - **Changed:** Strengthened Step 3 in `AGENTS.md` so agents create/verify a task branch before editing any file, and added a copy-paste branch & PR guide in `README.md` for first-time contributors.
 - **Left:** `T01` freeze and collaborator invites.
 - **Problems:** None.
+
+### 2026-12-26 — Governance & licensing files (Kartikey)
+- **Changed:** Added `LICENSE` (MIT for code only), `THIRD_PARTY.md`, `docs/DATA_POLICY.md`, `CONTRIBUTING.md`, `.github/copilot-instructions.md`, and `.github/CODEOWNERS`; linked them from `README.md`.
+- **Left:** `T01` freeze, collaborator invites, and enabling branch protection / ruleset on `main`.
+- **Problems:** None.
