@@ -36,3 +36,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
 - **Changed:** Added `LICENSE` (MIT for code only), `THIRD_PARTY.md`, `docs/DATA_POLICY.md`, `CONTRIBUTING.md`, `.github/copilot-instructions.md`, and `.github/CODEOWNERS`; linked them from `README.md`.
 - **Left:** `T01` freeze, collaborator invites, and enabling branch protection / ruleset on `main`.
 - **Problems:** None.
+
+### 2026-12-26 — T10 (Pushpit)
+- **Changed:** Implemented JSON-only first-aid protocol router in `backend/app/ai/first_aid.py` with tag normalization, schema validation, deduplicated multi-tag lookup, placeholder detection, and safe `fallback` card handling; added unit tests in `backend/tests/test_first_aid.py`. Left `data/first_aid.json` untouched with `TODO_VERIFIED_TEXT` placeholders only (no medical text authored).
+- **Left:** Human team members must paste verified WHO / Indian Red Cross text and source URLs into `data/first_aid.json` before live use; Kartikey to review and merge PR into `main`.
+- **Problems:** None.
