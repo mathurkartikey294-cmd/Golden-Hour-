@@ -1,5 +1,485 @@
-"""Gemini text -> IntakeReport extractor stub.
+"""Gemini text -> IntakeReport extractor with deterministic button fallback (T08).
 
-Owner: Attishay (T08).
-Rule: Read model name from GEMINI_MODEL env var. Never output priority or medical advice.
+Originally assigned to Attishay; implemented under Kartikey's delegation.
+
+Hard rules enforced here:
+- Read `GEMINI_MODEL` and `GEMINI_API_KEY` from environment variables (never hardcode).
+- AI outputs strictly `IntakeReport` JSON (observations, injury_tags, hazards,
+  victim_count, confidence). It NEVER outputs `priority`, `provisional`, medical
+  advice, diagnosis, or hospital recommendations.
+- Malformed, oversized, extra-field, or priority-bearing AI outputs are rejected
+  strictly by Pydantic (`extra="forbid"`) and safely fall back to deterministic
+  button / keyword extraction.
+- Never log raw caller text or patient PII.
 """
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Final
+
+from pydantic import ValidationError
+
+from contracts.schemas import IntakeReport, VictimObservation
+
+FORBIDDEN_AI_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "priority",
+        "provisional",
+        "unstable",
+        "medical_advice",
+        "first_aid",
+        "hospital_id",
+        "ambulance_id",
+        "diagnosis",
+    }
+)
+
+SUPPORTED_INJURY_TAGS: Final[tuple[str, ...]] = (
+    "severe_bleeding",
+    "unconscious_breathing",
+    "not_breathing",
+    "head_injury",
+    "suspected_spine_injury",
+    "limb_fracture",
+    "burn",
+    "minor_cut",
+)
+
+SUPPORTED_HAZARDS: Final[tuple[str, ...]] = (
+    "vehicle_collision",
+    "fire",
+    "smoke",
+    "fuel_leak",
+    "trapped",
+    "rollover",
+    "traffic_congestion",
+    "glass_debris",
+)
+
+_NUMBER_WORDS: Final[dict[str, int]] = {
+    "ek": 1,
+    "one": 1,
+    "do": 2,
+    "two": 2,
+    "teen": 3,
+    "three": 3,
+    "char": 4,
+    "chaar": 4,
+    "four": 4,
+    "paanch": 5,
+    "panch": 5,
+    "five": 5,
+    "chhe": 6,
+    "che": 6,
+    "six": 6,
+    "saat": 7,
+    "sat": 7,
+    "seven": 7,
+    "aath": 8,
+    "eight": 8,
+    "nau": 9,
+    "nine": 9,
+    "das": 10,
+    "ten": 10,
+}
+
+_COUNT_CONTEXT_RE = re.compile(
+    r"(?<!\d)(\d{1,2})\s*(?:-\s*(\d{1,2})\s*)?"
+    r"(?:log|logo|logon|bande|banda|people|person|persons|victims?|injured|ghayal|aadmi|bacche|passengers?|sawari)",
+    re.IGNORECASE,
+)
+_WORD_COUNT_RE = re.compile(
+    r"\b(" + "|".join(_NUMBER_WORDS.keys()) + r")\s+"
+    r"(?:log|logo|logon|bande|banda|people|person|persons|victims?|injured|ghayal|aadmi|bacche|passengers?)\b",
+    re.IGNORECASE,
+)
+_JSON_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
+_INJURY_KEYWORD_RULES: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
+    ("head_injury", ("head", "sar", "sir", "skull", "matha", "dimag")),
+    ("severe_bleeding", ("heavy bleed", "bahut khoon", "zyada khoon", "jyada khoon", "khoon beh", "khoon nikal", "bleeding heavily", "blood everywhere", "gushing")),
+    ("suspected_spine_injury", ("spine", "neck", "gardan", "peeth", "reedh", "back injury", "hil nahi pa")),
+    ("limb_fracture", ("fracture", "haddi", "toot", "tuti", "broken leg", "broken arm", "pair toot", "haath toot", "twisted leg")),
+    ("burn", ("burn", "jal ", "jal gaya", "jale ", "jalti", "acid", "scald")),
+    ("minor_cut", ("minor cut", "chhota cut", "halki chot", "chhoti chot", "scratch", "kharonch", "bruise", "mamuli")),
+)
+_HAZARD_KEYWORD_RULES: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
+    ("vehicle_collision", ("collision", "takra", "takkar", "crash", "accident", "bheed gaya", "bhid gaya", "hit", "tempo", "truck", "bus", "car", "bike")),
+    ("fire", ("fire", "aag", "flame", "jal rahi", "jal raha", "blast", "explode")),
+    ("smoke", ("smoke", "dhuan", "dhuwa", "dhua")),
+    ("fuel_leak", ("fuel", "petrol", "diesel", "cng leak", "gas leak", "oil leak")),
+    ("trapped", ("trapped", "fasa", "phase", "phasa", "fasi", "stuck inside", "dab gaya", "dabe")),
+    ("rollover", ("rollover", "palat", "palti", "ulati", "overturned")),
+    ("traffic_congestion", ("traffic", "jam", "rasta band", "blocked")),
+)
+
+
+@dataclass(frozen=True)
+class ButtonFallbackInput:
+    """Structured YES/NO quick-button inputs used when Gemini is unavailable or rejected."""
+
+    victim_count: int = 1
+    injury_tags: tuple[str, ...] = ()
+    hazards: tuple[str, ...] = ()
+    can_walk: bool | None = None
+    unresponsive: bool | None = None
+    abnormal_breathing: bool | None = None
+    heavy_bleeding: bool | None = None
+    airway_compromised: bool | None = None
+    uncontrolled_bleeding: bool | None = None
+
+
+@dataclass(frozen=True)
+class IntakeExtractionResult:
+    """Result wrapper around a strictly validated `IntakeReport`."""
+
+    report: IntakeReport
+    used_fallback: bool
+    model_used: str | None
+    follow_up_questions: list[str] = field(default_factory=list)
+    error: str | None = None
+
+
+def get_gemini_model(explicit_model: str | None = None) -> str:
+    """Return configured Gemini model name from explicit arg or `GEMINI_MODEL` env var."""
+    model = explicit_model if explicit_model is not None else os.getenv("GEMINI_MODEL", "")
+    cleaned = model.strip()
+    if not cleaned:
+        raise ValueError("GEMINI_MODEL environment variable must be set (never hardcoded).")
+    return cleaned
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _strip_optional_json_fence(raw_text: str) -> str:
+    match = _JSON_FENCE_RE.match(raw_text)
+    return match.group(1).strip() if match else raw_text.strip()
+
+
+def _contains_forbidden_key(obj: Any) -> str | None:
+    if isinstance(obj, Mapping):
+        for key, value in obj.items():
+            key_lower = str(key).strip().lower()
+            if key_lower in FORBIDDEN_AI_KEYS:
+                return key_lower
+            nested = _contains_forbidden_key(value)
+            if nested is not None:
+                return nested
+    elif isinstance(obj, list):
+        for item in obj:
+            nested = _contains_forbidden_key(item)
+            if nested is not None:
+                return nested
+    return None
+
+
+def validate_intake_json(raw_json: str) -> IntakeReport:
+    """Strictly parse and validate AI-generated JSON into `IntakeReport`.
+
+    Rejects:
+    - invalid JSON / non-object JSON
+    - forbidden keys (`priority`, `provisional`, `medical_advice`, etc.) at any depth
+    - extra unknown fields (`extra="forbid"`)
+    - invalid bounds (coords, victim_count < 1, confidence outside [0, 1])
+    """
+    if not isinstance(raw_json, str) or not raw_json.strip():
+        raise ValueError("AI output is empty.")
+
+    cleaned = _strip_optional_json_fence(raw_json)
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f"Non-standard JSON constant not allowed: {token}")
+
+    try:
+        parsed = json.loads(cleaned, parse_constant=_reject_constant)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"AI output is not valid JSON: {exc.msg}") from exc
+
+    if not isinstance(parsed, Mapping):
+        raise ValueError("AI output JSON must be an object.")
+
+    forbidden = _contains_forbidden_key(parsed)
+    if forbidden is not None:
+        raise ValueError(f"AI output contains forbidden field '{forbidden}'.")
+
+    try:
+        return IntakeReport.model_validate(parsed)
+    except ValidationError as exc:
+        raise ValueError(f"AI output failed IntakeReport validation: {exc}") from exc
+
+
+def _extract_victim_count_heuristic(lower_text: str) -> int:
+    counts: list[int] = []
+    for match in _COUNT_CONTEXT_RE.finditer(lower_text):
+        first = int(match.group(1))
+        second = int(match.group(2)) if match.group(2) else first
+        count = max(first, second)
+        if 1 <= count <= 99:
+            counts.append(count)
+    for match in _WORD_COUNT_RE.finditer(lower_text):
+        val = _NUMBER_WORDS.get(match.group(1).lower())
+        if val is not None:
+            counts.append(val)
+    return max(counts) if counts else 1
+
+
+def _match_keywords(lower_text: str, rules: Sequence[tuple[str, tuple[str, ...]]]) -> list[str]:
+    matched: list[str] = []
+    padded = f" {lower_text} "
+    for tag, keywords in rules:
+        if any(kw in padded for kw in keywords):
+            matched.append(tag)
+    return matched
+
+
+def _merge_unique(items: Sequence[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        norm = item.strip().lower().replace(" ", "_").replace("-", "_")
+        if norm and norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return out
+
+
+def build_button_fallback_report(
+    text: str,
+    *,
+    lat: float,
+    lng: float,
+    reported_at: datetime | None = None,
+    buttons: ButtonFallbackInput | None = None,
+) -> IntakeReport:
+    """Deterministically build a safe `IntakeReport` from text keywords + YES/NO buttons.
+
+    Never computes `priority` or medical advice. Uses conservative low confidence (`0.4`
+    for keyword fallback, `0.65` when structured YES/NO buttons are provided).
+    """
+    raw = text.strip()
+    lower = raw.lower()
+    btn = buttons or ButtonFallbackInput()
+
+    heuristic_count = _extract_victim_count_heuristic(lower) if raw else 1
+    victim_count = max(1, btn.victim_count, heuristic_count)
+
+    keyword_injuries = _match_keywords(lower, _INJURY_KEYWORD_RULES) if raw else []
+    keyword_hazards = _match_keywords(lower, _HAZARD_KEYWORD_RULES) if raw else []
+
+    unresponsive: bool | None = btn.unresponsive
+    if unresponsive is None and raw:
+        if any(k in lower for k in ("behosh", "unconscious", "not responding", "hosh nahi", "hosh mein nahi", "jawab nahi")):
+            unresponsive = True
+        elif any(k in lower for k in ("hosh mein hai", "conscious", "talking", "baat kar raha", "baat kar rahi")):
+            unresponsive = False
+
+    abnormal_breathing: bool | None = btn.abnormal_breathing
+    if abnormal_breathing is None and raw:
+        if any(
+            k in lower
+            for k in (
+                "saans nahi",
+                "sans nahi",
+                "not breathing",
+                "breathing slow",
+                "haaf raha",
+                "saans lene mein dikkat",
+                "tez saans",
+            )
+        ):
+            abnormal_breathing = True
+        elif any(k in lower for k in ("saans normal", "breathing normal", "saans le raha", "saans le rahi")):
+            abnormal_breathing = False
+
+    heavy_bleeding: bool | None = btn.heavy_bleeding
+    if heavy_bleeding is None and raw:
+        if "severe_bleeding" in keyword_injuries:
+            heavy_bleeding = True
+        elif any(k in lower for k in ("khoon nahi", "no bleeding")):
+            heavy_bleeding = False
+
+    can_walk: bool | None = btn.can_walk
+    if can_walk is None and raw:
+        if any(k in lower for k in ("chal nahi", "uth nahi", "cannot walk", "can't walk", "not walking", "gir gaya", "bina sahare")):
+            can_walk = False
+        elif any(k in lower for k in ("chal sakta", "chal sakti", "walking", "khade hain", "khada hai")):
+            can_walk = True
+
+    airway_compromised: bool | None = btn.airway_compromised
+    uncontrolled_bleeding: bool | None = btn.uncontrolled_bleeding
+
+    tags = list(btn.injury_tags) + keyword_injuries
+    if abnormal_breathing is True and "not_breathing" not in tags and "unconscious_breathing" not in tags:
+        if any(k in lower for k in ("saans nahi", "sans nahi", "not breathing")):
+            tags.append("not_breathing")
+    if unresponsive is True and abnormal_breathing is False and "unconscious_breathing" not in tags:
+        tags.append("unconscious_breathing")
+    merged_tags = _merge_unique(tags)
+    merged_hazards = _merge_unique(list(btn.hazards) + keyword_hazards)
+
+    has_button_answers = any(
+        val is not None
+        for val in (
+            btn.can_walk,
+            btn.unresponsive,
+            btn.abnormal_breathing,
+            btn.heavy_bleeding,
+            btn.airway_compromised,
+            btn.uncontrolled_bleeding,
+        )
+    ) or bool(btn.injury_tags)
+
+    observation = VictimObservation(
+        label="V1",
+        injury_tags=merged_tags,
+        can_walk=can_walk,
+        unresponsive=unresponsive,
+        abnormal_breathing=abnormal_breathing,
+        heavy_bleeding=heavy_bleeding,
+        airway_compromised=airway_compromised,
+        uncontrolled_bleeding=uncontrolled_bleeding,
+    )
+    return IntakeReport(
+        lat=lat,
+        lng=lng,
+        reported_at=reported_at or _utc_now(),
+        victim_count=victim_count,
+        observations=[observation],
+        hazards=merged_hazards,
+        confidence=0.65 if has_button_answers else 0.4,
+        raw_text=raw or None,
+    )
+
+
+def missing_critical_questions(report: IntakeReport) -> list[str]:
+    """Return short Hinglish YES/NO confirmation prompts for missing critical observations."""
+    if not report.observations:
+        return [
+            "Kya ghayal hosh mein hai? (YES / NO)",
+            "Kya ghayal normal saans le raha hai? (YES / NO)",
+            "Kya tez khoon beh raha hai? (YES / NO)",
+            "Kya ghayal chal sakta hai? (YES / NO)",
+        ]
+
+    questions: list[str] = []
+    if any(o.unresponsive is None for o in report.observations):
+        questions.append("Kya ghayal hosh mein hai / jawab de raha hai? (YES / NO)")
+    if any(o.abnormal_breathing is None for o in report.observations):
+        questions.append("Kya ghayal normal saans le raha hai? (YES / NO)")
+    if any(o.heavy_bleeding is None for o in report.observations):
+        questions.append("Kya tez khoon beh raha hai? (YES / NO)")
+    if any(o.can_walk is None for o in report.observations):
+        questions.append("Kya ghayal apne aap chal sakta hai? (YES / NO)")
+    return questions
+
+
+def _build_extraction_prompt(text: str, *, lat: float, lng: float, reported_at: datetime) -> str:
+    allowed_tags = ", ".join(SUPPORTED_INJURY_TAGS)
+    allowed_hazards = ", ".join(SUPPORTED_HAZARDS)
+    return (
+        "You extract structured observations from road-crash reports in English, Hindi, or Hinglish.\n"
+        "STRICT RULES:\n"
+        "- Return ONLY valid JSON matching the provided IntakeReport schema.\n"
+        "- Do NOT include priority, provisional, unstable, diagnosis, medical advice, first aid, "
+        "or hospital/ambulance recommendations.\n"
+        "- Never invent patient names, phone numbers, or Aadhaar numbers; use anonymous labels V1, V2, ...\n"
+        "- Set unknown observation booleans to null (never assume normal).\n"
+        f"- Use lat={lat}, lng={lng}, reported_at={reported_at.isoformat()!r}.\n"
+        f"- Prefer injury_tags from: [{allowed_tags}].\n"
+        f"- Prefer hazards from: [{allowed_hazards}].\n"
+        "- Set confidence between 0.0 and 1.0 honestly.\n"
+        f"Report text:\n{text.strip()}"
+    )
+
+
+def _create_default_genai_client() -> Any:
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key or api_key == "your_gemini_api_key_here":
+        raise RuntimeError("GEMINI_API_KEY is not configured in environment.")
+    from google import genai  # Lazy import so tests and fallback mode need no SDK/network.
+
+    return genai.Client(api_key=api_key)
+
+
+def _call_gemini_structured(client: Any, *, model: str, prompt: str) -> str:
+    """Call Gemini Interactions API (`google-genai` current SDK) with JSON schema constraint."""
+    interaction = client.interactions.create(
+        model=model,
+        input=prompt,
+        response_format={
+            "type": "text",
+            "mime_type": "application/json",
+            "schema": IntakeReport.model_json_schema(),
+        },
+    )
+    output_text = getattr(interaction, "output_text", None)
+    if not isinstance(output_text, str) or not output_text.strip():
+        raise ValueError("Gemini returned empty output_text.")
+    return output_text
+
+
+def extract_intake_from_text(
+    text: str,
+    *,
+    lat: float,
+    lng: float,
+    reported_at: datetime | None = None,
+    buttons: ButtonFallbackInput | None = None,
+    client: Any | None = None,
+    model: str | None = None,
+) -> IntakeExtractionResult:
+    """Extract a validated `IntakeReport` using Gemini, falling back safely on any failure."""
+    ts = reported_at or _utc_now()
+    fallback_report = build_button_fallback_report(
+        text,
+        lat=lat,
+        lng=lng,
+        reported_at=ts,
+        buttons=buttons,
+    )
+
+    if not text.strip():
+        return IntakeExtractionResult(
+            report=fallback_report,
+            used_fallback=True,
+            model_used=None,
+            follow_up_questions=missing_critical_questions(fallback_report),
+            error="empty_input",
+        )
+
+    try:
+        model_name = get_gemini_model(model)
+        genai_client = client if client is not None else _create_default_genai_client()
+        prompt = _build_extraction_prompt(text, lat=lat, lng=lng, reported_at=ts)
+        raw_output = _call_gemini_structured(genai_client, model=model_name, prompt=prompt)
+        validated = validate_intake_json(raw_output)
+        # Keep caller-supplied raw_text/location bounded safely to the reported coordinates.
+        report = validated.model_copy(
+            update={
+                "lat": lat,
+                "lng": lng,
+                "reported_at": ts,
+                "raw_text": text.strip(),
+            }
+        )
+        return IntakeExtractionResult(
+            report=report,
+            used_fallback=False,
+            model_used=model_name,
+            follow_up_questions=missing_critical_questions(report),
+            error=None,
+        )
+    except Exception as exc:  # Safety net: never crash emergency intake on AI failure.
+        return IntakeExtractionResult(
+            report=fallback_report,
+            used_fallback=True,
+            model_used=None,
+            follow_up_questions=missing_critical_questions(fallback_report),
+            error=f"{type(exc).__name__}: {exc}",
+        )
