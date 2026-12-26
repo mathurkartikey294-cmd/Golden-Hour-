@@ -1,13 +1,59 @@
-"""FastAPI entrypoint stub.
+"""FastAPI entrypoint (T05).
 
-Owner: Pushpit (T05). Feature endpoints are NOT implemented during bootstrap.
+Owner: Pushpit.
 """
 
+from __future__ import annotations
+
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from dotenv import load_dotenv
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="Golden Hour API", version="0.1.0")
+from backend.app.api.routes import AppServices, router
+from backend.app.api.ws import LiveConnectionManager
+from backend.app.core.state import OptimizerFn, RuntimeConfig, StateStore, stub_optimize
+
+load_dotenv()
 
 
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "data_mode": "SIMULATED"}
+def create_app(
+    *,
+    state_store: StateStore | None = None,
+    optimizer_fn: OptimizerFn = stub_optimize,
+) -> FastAPI:
+    """Create configured FastAPI app with injectable state store and optimizer."""
+    owns_store = state_store is None
+    store = state_store or StateStore(RuntimeConfig.from_env())
+    ws_manager = LiveConnectionManager()
+    services = AppServices(store=store, ws_manager=ws_manager, optimizer_fn=optimizer_fn)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if owns_store:
+                store.close()
+
+    application = FastAPI(title="Golden Hour API", version="0.1.0", lifespan=lifespan)
+    application.state.services = services
+
+    raw_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+    allow_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=allow_origins,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    application.include_router(router)
+    return application
+
+
+app = create_app()

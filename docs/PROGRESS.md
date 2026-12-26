@@ -36,3 +36,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
 - **Changed:** Added `LICENSE` (MIT for code only), `THIRD_PARTY.md`, `docs/DATA_POLICY.md`, `CONTRIBUTING.md`, `.github/copilot-instructions.md`, and `.github/CODEOWNERS`; linked them from `README.md`.
 - **Left:** `T01` freeze, collaborator invites, and enabling branch protection / ruleset on `main`.
 - **Problems:** None.
+
+### 2026-12-26 — T05 (Pushpit)
+- **Changed:** Implemented SQLite-backed `StateStore` with temporary timestamped hospital overrides (never modifying seed JSON files), ADR-006 Option (b) (`ACCEPT` clears only `no_bay`/`unknown` and preserves `ct_down`/`no_neuro` until explicit reset), temporary triage/optimizer stubs (labelled until Kartikey merges `T03`/`T04`), `WS /live` broadcaster (`LiveConnectionManager`), FastAPI REST endpoints (`/health`, `/intake`, `/incidents`, `/incidents/{id}`, `/incidents/{id}/optimize`, `/hospitals`, `/hospitals/{id}/respond`, `/ambulances`, `/ambulances/{id}/status`, `/victims/{id}/triage`), and `501` placeholders for `POST /incidents/{id}/split` and `POST /chaos` (held for `T07`). Added `backend/tests/test_api.py`.
+- **Left:** Swap temporary triage/optimizer stubs for Kartikey's `T03`/`T04` once merged; confirm ADR-006 Option (b) and explicit `CT_UP`/`NEURO_UP` contract actions in `T01`; Kartikey to review and merge PR into `main`.
+- **Problems:** None.
