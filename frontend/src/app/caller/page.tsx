@@ -119,9 +119,13 @@ export default function CallerPage() {
     setSubmitting(true);
     setErrorMsg(null);
 
-    const parsedLat = Number(lat);
-    const parsedLng = Number(lng);
+    const trimmedLat = lat.trim();
+    const trimmedLng = lng.trim();
+    const parsedLat = Number(trimmedLat);
+    const parsedLng = Number(trimmedLng);
     if (
+      trimmedLat === "" ||
+      trimmedLng === "" ||
       !Number.isFinite(parsedLat) ||
       !Number.isFinite(parsedLng) ||
       parsedLat < -90 ||

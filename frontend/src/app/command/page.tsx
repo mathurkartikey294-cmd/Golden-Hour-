@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, WS_URL } from "@/lib/api";
 import {
   MOCK_AMBULANCES,
@@ -48,6 +48,8 @@ export default function CommandPage() {
   const [lastEvent, setLastEvent] = useState<string>("Using simulated mock fixtures");
   const [busy, setBusy] = useState(false);
 
+  const selectedIncidentIdRef = useRef<string>(MOCK_INCIDENT.id);
+
   const refreshAll = useCallback(async (preferredIncidentId?: string) => {
     try {
       const [incList, hospList, ambList] = await Promise.all([
@@ -59,11 +61,13 @@ export default function CommandPage() {
       setAmbulances(ambList);
       if (incList.length > 0) {
         setIncidents(incList);
-        const targetId =
-          preferredIncidentId && incList.some((i) => i.id === preferredIncidentId)
-            ? preferredIncidentId
-            : incList[0].id;
-        const bundle = await api.getIncident(targetId);
+        const preferred = preferredIncidentId ?? selectedIncidentIdRef.current;
+        const target =
+          incList.find((i) => i.id === preferred) ??
+          incList.find((i) => i.status !== "RESOLVED") ??
+          incList[0];
+        selectedIncidentIdRef.current = target.id;
+        const bundle = await api.getIncident(target.id);
         setIncident(bundle.incident);
         setAssignments(bundle.assignments);
       }
@@ -96,7 +100,7 @@ export default function CommandPage() {
           const parsed = JSON.parse(String(evt.data)) as LiveEvent;
           setLastEvent(`${parsed.type} (${parsed.incident_id ?? "system"})`);
           if (parsed.type !== "CONNECTED") {
-            void refreshAll(parsed.incident_id ?? undefined);
+            void refreshAll(selectedIncidentIdRef.current);
           }
         } catch {
           // Ignore malformed frame safely.
@@ -112,6 +116,7 @@ export default function CommandPage() {
   }, [refreshAll]);
 
   const handleSelectIncident = async (id: string) => {
+    selectedIncidentIdRef.current = id;
     if (dataSource === "mock") {
       const found = incidents.find((i) => i.id === id);
       if (found) setIncident(found);

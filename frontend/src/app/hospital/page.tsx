@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, WS_URL } from "@/lib/api";
 import { MOCK_ASSIGNMENTS, MOCK_HOSPITALS, MOCK_INCIDENT } from "@/lib/mocks";
 import type {
@@ -45,11 +45,14 @@ const ACTIONS: {
 export default function HospitalPage() {
   const [hospitals, setHospitals] = useState<Hospital[]>(MOCK_HOSPITALS);
   const [selectedId, setSelectedId] = useState<string>(MOCK_HOSPITALS[0].id);
+  const [incidents, setIncidents] = useState<Incident[]>([MOCK_INCIDENT]);
   const [incident, setIncident] = useState<Incident>(MOCK_INCIDENT);
   const [assignments, setAssignments] = useState<Assignment[]>(MOCK_ASSIGNMENTS);
   const [mode, setMode] = useState<"mock" | "live">("mock");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const selectedIncidentIdRef = useRef<string>(MOCK_INCIDENT.id);
 
   const loadData = useCallback(async () => {
     try {
@@ -59,7 +62,14 @@ export default function HospitalPage() {
       ]);
       setHospitals(hospList);
       if (incList.length > 0) {
-        const bundle = await api.getIncident(incList[0].id);
+        setIncidents(incList);
+        const preferred = selectedIncidentIdRef.current;
+        const target =
+          incList.find((i) => i.id === preferred) ??
+          incList.find((i) => i.status !== "RESOLVED") ??
+          incList[0];
+        selectedIncidentIdRef.current = target.id;
+        const bundle = await api.getIncident(target.id);
         setIncident(bundle.incident);
         setAssignments(bundle.assignments);
       }
@@ -166,7 +176,10 @@ export default function HospitalPage() {
             id="hospital-select"
             className="select"
             value={hospital.id}
-            onChange={(e) => setSelectedId(e.target.value)}
+            onChange={(e) => {
+              setSelectedId(e.target.value);
+              setStatusMsg(null);
+            }}
           >
             {hospitals.map((h) => (
               <option key={h.id} value={h.id}>
@@ -175,6 +188,30 @@ export default function HospitalPage() {
             ))}
           </select>
         </div>
+
+        {incidents.length > 1 && (
+          <div>
+            <label htmlFor="hospital-inc-select" className="label">
+              Incident
+            </label>
+            <select
+              id="hospital-inc-select"
+              className="select"
+              value={incident.id}
+              onChange={(e) => {
+                selectedIncidentIdRef.current = e.target.value;
+                setStatusMsg(null);
+                void loadData();
+              }}
+            >
+              {incidents.map((inc) => (
+                <option key={inc.id} value={inc.id}>
+                  {inc.id} ({inc.victim_count} victims · {inc.status})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="row">
           <span
@@ -246,7 +283,9 @@ export default function HospitalPage() {
                             ? "badge-red"
                             : victim.priority === "YELLOW"
                               ? "badge-amber"
-                              : "badge-green"
+                              : victim.priority === "GREEN"
+                                ? "badge-green"
+                                : "badge-dark"
                         }`}
                       >
                         {victim.priority}
