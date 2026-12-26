@@ -17,12 +17,12 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 | T05 | Pushpit | T01 | REST + WebSocket + state (stub optimizer until T04 is merged) | DONE |
 | T06 | Kartikey | T04 | Naive vs greedy vs optimal on 100 random seeded scenarios | IN_PROGRESS |
 | T07 | Pushpit | T04, T05 | Dedup, split, chaos: CT down, deterioration, road jam | TODO |
-| T08 | Attishay | T01 | Gemini text -> IntakeReport, with button fallback | TODO |
-| T09 | Attishay | T01 | Caller view + YES/NO confirmation | TODO |
+| T08 | Attishay | T01 | Gemini text -> IntakeReport, with button fallback | DONE |
+| T09 | Attishay | T01 | Caller view + YES/NO confirmation | DONE |
 | T10 | Pushpit | T01 | First-aid router from JSON | DONE |
-| T11 | Attishay | T01 | Command map + hospital card | TODO |
+| T11 | Attishay | T01 | Command map + hospital card | DONE |
 | T12 | Pushpit | T05 | Telegram ACCEPT / NO BAY / CT DOWN / NO NEURO | DONE |
-| T14 | Attishay | T01 | Ambulance crew view (START form + maps + status) | TODO |
+| T14 | Attishay | T01 | Ambulance crew view (START form + maps + status) | DONE |
 | T13 | All | T02–T12, T14 | Integration + demo script | TODO |
 
 ### Phase 1 Task Details
@@ -77,14 +77,14 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** Each of dedup, conflict flag, split, `CT_DOWN`, deterioration, and `ROAD_JAM` has a passing test.
 
 #### T08 — Gemini text -> IntakeReport with button fallback
-- **Owner:** Attishay | **Depends:** T01 | **Status:** TODO
+- **Owner:** Attishay | **Depends:** T01 | **Status:** DONE
 - **Goal:** Extract structured `IntakeReport` JSON (NO priority) from Hinglish text using Gemini (`GEMINI_MODEL` env var) with safe validation and deterministic button fallback.
 - **Files:** `backend/app/ai/intake.py`, `backend/tests/test_intake.py`
 - **Steps:** Configure `google-genai` client from env; validate output strictly with Pydantic; reject malformed/priority-bearing outputs safely; implement button fallback.
 - **Acceptance criteria:** Evaluated against 20 Hinglish samples; bad/malformed outputs are rejected safely without crashing.
 
 #### T09 — Caller view + YES/NO confirmation
-- **Owner:** Attishay | **Depends:** T01 | **Status:** TODO
+- **Owner:** Attishay | **Depends:** T01 | **Status:** DONE
 - **Goal:** Mobile-friendly caller page (text + quick buttons + 1-tap YES/NO missing-info confirmation + `SIMULATED` banner + first-aid card slot).
 - **Files:** `frontend/src/app/caller/**`
 - **Steps:** Build responsive intake form against mock API; handle `SIMULATED` label and placeholder first-aid card cleanly.
@@ -98,7 +98,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** Known tags return schema-valid entries; unknown tag returns safe fallback card; tests pass.
 
 #### T11 — Command map + hospital card
-- **Owner:** Attishay | **Depends:** T01 | **Status:** TODO
+- **Owner:** Attishay | **Depends:** T01 | **Status:** DONE
 - **Goal:** Build Leaflet + OpenStreetMap command dashboard and lightweight hospital response card consuming mock assignments and `WS /live` updates.
 - **Files:** `frontend/src/app/command/**`, `frontend/src/app/hospital/**`
 - **Steps:** Render fictional hospitals, ambulances, incident markers, assignment routes, `SIMULATED` banner, and `"call hospital"` badge for `UNKNOWN`.
@@ -112,7 +112,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** Button tap changes the live plan; 45s silence sets `UNKNOWN`, flags `"call hospital"`, applies penalty, and re-plans.
 
 #### T14 — Ambulance crew view
-- **Owner:** Attishay | **Depends:** T01 | **Status:** TODO
+- **Owner:** Attishay | **Depends:** T01 | **Status:** DONE
 - **Goal:** Crew mobile screen with adult START tap form, `UNSTABLE` flag, assigned hospital, `Open in Google Maps` deep link, and status buttons (`EN_ROUTE_SCENE` -> `ARRIVED`).
 - **Files:** `frontend/src/app/crew/**`
 - **Steps:** Build START inputs (`can_walk`, `breathing_after_airway`, `resp_rate`, `radial_pulse_present`, `cap_refill_gt_2s`, `obeys_commands`, `airway_compromised`, `uncontrolled_bleeding`); wire to `POST /victims/{id}/triage` and `POST /ambulances/{id}/status`.
