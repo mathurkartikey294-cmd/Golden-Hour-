@@ -1,8 +1,324 @@
+"use client";
+
+import dynamic from "next/dynamic";
+import { useCallback, useEffect, useState } from "react";
+import { api, WS_URL } from "@/lib/api";
+import {
+  MOCK_AMBULANCES,
+  MOCK_ASSIGNMENTS,
+  MOCK_HOSPITALS,
+  MOCK_INCIDENT,
+} from "@/lib/mocks";
+import type {
+  Ambulance,
+  Assignment,
+  Hospital,
+  Incident,
+  LiveEvent,
+  Priority,
+} from "@/lib/types";
+
+const CommandMap = dynamic(() => import("./CommandMap"), {
+  ssr: false,
+  loading: () => <div className="map-container" style={{ padding: "16px" }}>Loading map...</div>,
+});
+
+function priorityBadgeClass(priority: Priority): string {
+  if (priority === "RED") return "badge badge-red";
+  if (priority === "YELLOW") return "badge badge-amber";
+  if (priority === "GREEN") return "badge badge-green";
+  return "badge badge-dark";
+}
+
+function hospitalBadgeClass(status: Hospital["status"]): string {
+  if (status === "ACCEPT") return "badge badge-green";
+  if (status === "DIVERT") return "badge badge-amber";
+  return "badge badge-red pulse-badge";
+}
+
 export default function CommandPage() {
+  const [incident, setIncident] = useState<Incident>(MOCK_INCIDENT);
+  const [incidents, setIncidents] = useState<Incident[]>([MOCK_INCIDENT]);
+  const [hospitals, setHospitals] = useState<Hospital[]>(MOCK_HOSPITALS);
+  const [ambulances, setAmbulances] = useState<Ambulance[]>(MOCK_AMBULANCES);
+  const [assignments, setAssignments] = useState<Assignment[]>(MOCK_ASSIGNMENTS);
+
+  const [dataSource, setDataSource] = useState<"mock" | "live">("mock");
+  const [wsStatus, setWsStatus] = useState<"disconnected" | "connected">("disconnected");
+  const [lastEvent, setLastEvent] = useState<string>("Using simulated mock fixtures");
+  const [busy, setBusy] = useState(false);
+
+  const refreshAll = useCallback(async (preferredIncidentId?: string) => {
+    try {
+      const [incList, hospList, ambList] = await Promise.all([
+        api.getIncidents(),
+        api.getHospitals(),
+        api.getAmbulances(),
+      ]);
+      setHospitals(hospList);
+      setAmbulances(ambList);
+      if (incList.length > 0) {
+        setIncidents(incList);
+        const targetId =
+          preferredIncidentId && incList.some((i) => i.id === preferredIncidentId)
+            ? preferredIncidentId
+            : incList[0].id;
+        const bundle = await api.getIncident(targetId);
+        setIncident(bundle.incident);
+        setAssignments(bundle.assignments);
+      }
+      setDataSource("live");
+    } catch {
+      setDataSource("mock");
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  useEffect(() => {
+    let closed = false;
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(WS_URL);
+      ws.onopen = () => {
+        if (!closed) setWsStatus("connected");
+      };
+      ws.onclose = () => {
+        if (!closed) setWsStatus("disconnected");
+      };
+      ws.onerror = () => {
+        if (!closed) setWsStatus("disconnected");
+      };
+      ws.onmessage = (evt) => {
+        try {
+          const parsed = JSON.parse(String(evt.data)) as LiveEvent;
+          setLastEvent(`${parsed.type} (${parsed.incident_id ?? "system"})`);
+          if (parsed.type !== "CONNECTED") {
+            void refreshAll(parsed.incident_id ?? undefined);
+          }
+        } catch {
+          // Ignore malformed frame safely.
+        }
+      };
+    } catch {
+      setWsStatus("disconnected");
+    }
+    return () => {
+      closed = true;
+      ws?.close();
+    };
+  }, [refreshAll]);
+
+  const handleSelectIncident = async (id: string) => {
+    if (dataSource === "mock") {
+      const found = incidents.find((i) => i.id === id);
+      if (found) setIncident(found);
+      return;
+    }
+    try {
+      const bundle = await api.getIncident(id);
+      setIncident(bundle.incident);
+      setAssignments(bundle.assignments);
+    } catch {
+      // Keep current state visible.
+    }
+  };
+
+  const handleReoptimize = async () => {
+    setBusy(true);
+    try {
+      const res = await api.optimizeIncident(incident.id);
+      setIncident(res.incident);
+      setAssignments(res.assignments);
+      setLastEvent(`PLAN_UPDATED (rerouted: ${res.rerouted_victims.length})`);
+      setDataSource("live");
+    } catch {
+      setLastEvent("Backend offline — showing simulated mock plan");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const victimById = new Map(incident.victims.map((v) => [v.id, v]));
+  const hospitalById = new Map(hospitals.map((h) => [h.id, h]));
+  const ambulanceById = new Map(ambulances.map((a) => [a.id, a]));
+
   return (
-    <section>
-      <h1>Command Map (Stub — T11)</h1>
-      <p>Owner: Attishay. Implement Leaflet + OpenStreetMap live map and UNKNOWN &quot;call hospital&quot; badges here.</p>
+    <section className="stack">
+      <div className="row-between">
+        <div>
+          <h1 className="page-title">Command Map</h1>
+          <p className="page-sub" style={{ marginBottom: 0 }}>
+            Live dispatcher view · All ambulance &amp; hospital capacity data is{" "}
+            <strong>SIMULATED</strong>.
+          </p>
+        </div>
+        <div className="row">
+          <span className={`badge ${dataSource === "live" ? "badge-green" : "badge-amber"}`}>
+            {dataSource === "live" ? "LIVE API" : "MOCK DATA"}
+          </span>
+          <span className={`badge ${wsStatus === "connected" ? "badge-green" : "badge-slate"}`}>
+            WS: {wsStatus}
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={handleReoptimize}
+            disabled={busy}
+          >
+            {busy ? "Optimizing..." : "Re-optimize"}
+          </button>
+        </div>
+      </div>
+
+      <div className="alert alert-info row-between">
+        <span>
+          <strong>Incident {incident.id}:</strong> {incident.victim_count} victims (reports:{" "}
+          {incident.report_count}
+          {incident.count_conflict ? " · COUNT CONFLICT — kept max, never summed" : ""}) ·
+          Last event: {lastEvent}
+        </span>
+        {incidents.length > 1 && (
+          <select
+            className="select"
+            style={{ width: "auto" }}
+            value={incident.id}
+            onChange={(e) => void handleSelectIncident(e.target.value)}
+            aria-label="Select incident"
+          >
+            {incidents.map((inc) => (
+              <option key={inc.id} value={inc.id}>
+                {inc.id} ({inc.victim_count} victims)
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      <CommandMap
+        incident={incident}
+        hospitals={hospitals}
+        ambulances={ambulances}
+        assignments={assignments}
+      />
+
+      <div className="card">
+        <h2 style={{ margin: "0 0 10px", fontSize: "17px" }}>
+          Assignments ({assignments.length})
+        </h2>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Victim</th>
+                <th>Priority</th>
+                <th>Ambulance</th>
+                <th>Hospital</th>
+                <th>ETA Breakdown (min)</th>
+                <th>Status</th>
+                <th>Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              {assignments.map((a) => {
+                const victim = victimById.get(a.victim_id);
+                const hosp = hospitalById.get(a.hospital_id);
+                const amb = ambulanceById.get(a.ambulance_id);
+                return (
+                  <tr key={a.victim_id}>
+                    <td>
+                      <strong>{a.victim_id}</strong>
+                      {victim?.unstable && (
+                        <div>
+                          <span className="badge badge-red">UNSTABLE</span>
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {victim ? (
+                        <div className="stack" style={{ gap: "4px" }}>
+                          <span className={priorityBadgeClass(victim.priority)}>
+                            {victim.priority}
+                          </span>
+                          {victim.provisional && (
+                            <span className="badge badge-slate">PROVISIONAL</span>
+                          )}
+                        </div>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td>
+                      <strong>{a.ambulance_id}</strong> ({amb?.type ?? "?"})
+                      <div className="muted">Trip #{a.trip_number}</div>
+                    </td>
+                    <td>
+                      <strong>{a.hospital_id}</strong>
+                      {a.call_hospital && (
+                        <div>
+                          <span className="badge badge-red pulse-badge">
+                            CALL HOSPITAL
+                          </span>
+                        </div>
+                      )}
+                      {hosp && (
+                        <div className="muted">
+                          {hosp.designated ? "PM-RAHAT · " : ""}
+                          CT {hosp.ct_available ? "UP" : "DOWN"}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <strong>{a.total_min.toFixed(1)}m</strong>
+                      <div className="muted">
+                        scene {a.eta_scene_min} + load {a.loading_min} + drive{" "}
+                        {a.drive_min} + q {a.queue_min}
+                      </div>
+                    </td>
+                    <td>
+                      <span className="badge badge-blue">{a.status}</span>
+                    </td>
+                    <td className="muted">{a.reason}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="card">
+        <h2 style={{ margin: "0 0 10px", fontSize: "17px" }}>
+          Hospitals (SIMULATED live status)
+        </h2>
+        <div className="grid-3">
+          {hospitals.map((h) => (
+            <div key={h.id} className="card" style={{ marginTop: 0 }}>
+              <div className="row-between">
+                <strong>{h.id}</strong>
+                <span className={hospitalBadgeClass(h.status)}>
+                  {h.status === "UNKNOWN" ? "UNKNOWN · call hospital" : h.status}
+                </span>
+              </div>
+              <div className="muted" style={{ margin: "4px 0 8px" }}>
+                {h.name}
+              </div>
+              <div className="row">
+                <span className="badge badge-slate">Bays: {h.free_resus_bays}</span>
+                <span className={`badge ${h.ct_available ? "badge-green" : "badge-red"}`}>
+                  CT: {h.ct_available ? "UP" : "DOWN"}
+                </span>
+                {h.designated && <span className="badge badge-blue">PM-RAHAT</span>}
+              </div>
+              <div className="muted" style={{ marginTop: "6px" }}>
+                Caps: {h.capabilities.join(", ")}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
     </section>
   );
 }

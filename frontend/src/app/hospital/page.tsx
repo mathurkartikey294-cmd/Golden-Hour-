@@ -1,8 +1,282 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { api, WS_URL } from "@/lib/api";
+import { MOCK_ASSIGNMENTS, MOCK_HOSPITALS, MOCK_INCIDENT } from "@/lib/mocks";
+import type {
+  Assignment,
+  Hospital,
+  HospitalRespondAction,
+  Incident,
+} from "@/lib/types";
+
+const ACTIONS: {
+  action: HospitalRespondAction;
+  label: string;
+  desc: string;
+  btnClass: string;
+}[] = [
+  {
+    action: "ACCEPT",
+    label: "ACCEPT",
+    desc: "Clears NO_BAY & UNKNOWN only (keeps CT_DOWN / NO_NEURO per ADR-006b)",
+    btnClass: "btn btn-green",
+  },
+  {
+    action: "NO_BAY",
+    label: "NO BAY (DIVERT)",
+    desc: "Advisory only for UNSTABLE victims",
+    btnClass: "btn btn-amber",
+  },
+  {
+    action: "CT_DOWN",
+    label: "CT DOWN",
+    desc: "Affects only victims needing CT",
+    btnClass: "btn btn-red",
+  },
+  {
+    action: "NO_NEURO",
+    label: "NO NEURO",
+    desc: "Affects only victims needing neuro",
+    btnClass: "btn btn-red",
+  },
+];
+
 export default function HospitalPage() {
+  const [hospitals, setHospitals] = useState<Hospital[]>(MOCK_HOSPITALS);
+  const [selectedId, setSelectedId] = useState<string>(MOCK_HOSPITALS[0].id);
+  const [incident, setIncident] = useState<Incident>(MOCK_INCIDENT);
+  const [assignments, setAssignments] = useState<Assignment[]>(MOCK_ASSIGNMENTS);
+  const [mode, setMode] = useState<"mock" | "live">("mock");
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [hospList, incList] = await Promise.all([
+        api.getHospitals(),
+        api.getIncidents(),
+      ]);
+      setHospitals(hospList);
+      if (incList.length > 0) {
+        const bundle = await api.getIncident(incList[0].id);
+        setIncident(bundle.incident);
+        setAssignments(bundle.assignments);
+      }
+      setMode("live");
+    } catch {
+      setMode("mock");
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(WS_URL);
+      ws.onmessage = () => {
+        void loadData();
+      };
+    } catch {
+      // Offline mock mode stays usable.
+    }
+    return () => {
+      ws?.close();
+    };
+  }, [loadData]);
+
+  const hospital = hospitals.find((h) => h.id === selectedId) ?? hospitals[0];
+  const inbound = assignments.filter((a) => a.hospital_id === hospital?.id);
+  const victimById = new Map(incident.victims.map((v) => [v.id, v]));
+
+  const handleAction = async (action: HospitalRespondAction) => {
+    if (!hospital) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await api.hospitalRespond(hospital.id, {
+        action,
+        incident_id: incident.id,
+        note: "hospital_card_tap",
+      });
+      setHospitals((prev) =>
+        prev.map((h) => (h.id === res.hospital.id ? res.hospital : h)),
+      );
+      setAssignments(res.assignments);
+      setStatusMsg(
+        `Sent ${action} for ${hospital.id} (rerouted: ${res.rerouted_victims.length}).`,
+      );
+      setMode("live");
+    } catch {
+      // Apply ADR-006 Option (b) preview locally in mock mode.
+      setHospitals((prev) =>
+        prev.map((h) => {
+          if (h.id !== hospital.id) return h;
+          if (action === "ACCEPT") {
+            const seed = MOCK_HOSPITALS.find((m) => m.id === h.id);
+            return {
+              ...h,
+              status: "ACCEPT",
+              free_resus_bays: seed ? seed.free_resus_bays : h.free_resus_bays,
+            };
+          }
+          if (action === "NO_BAY") {
+            return { ...h, status: "DIVERT", free_resus_bays: 0 };
+          }
+          if (action === "CT_DOWN") {
+            return { ...h, ct_available: false };
+          }
+          return {
+            ...h,
+            capabilities: h.capabilities.filter((c) => c !== "neuro"),
+          };
+        }),
+      );
+      setStatusMsg(`MOCK MODE: previewed ${action} locally on ${hospital.id}.`);
+      setMode("mock");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!hospital) {
+    return <p>No hospitals available.</p>;
+  }
+
   return (
-    <section>
-      <h1>Hospital Response Card (Stub — T11)</h1>
-      <p>Owner: Attishay. Render mock hospital card and live updates here.</p>
+    <section className="container-narrow stack">
+      <div className="row-between">
+        <div>
+          <h1 className="page-title">Hospital Response Card</h1>
+          <p className="page-sub" style={{ marginBottom: 0 }}>
+            Zero-PII inbound alerts · 1-tap temporary override (seed registry untouched).
+          </p>
+        </div>
+        <span className={`badge ${mode === "live" ? "badge-green" : "badge-amber"}`}>
+          {mode === "live" ? "LIVE API" : "MOCK DATA"}
+        </span>
+      </div>
+
+      <div className="card stack">
+        <div>
+          <label htmlFor="hospital-select" className="label">
+            Hospital (SIMULATED)
+          </label>
+          <select
+            id="hospital-select"
+            className="select"
+            value={hospital.id}
+            onChange={(e) => setSelectedId(e.target.value)}
+          >
+            {hospitals.map((h) => (
+              <option key={h.id} value={h.id}>
+                {h.id} — {h.name} ({h.status})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="row">
+          <span
+            className={`badge ${
+              hospital.status === "ACCEPT"
+                ? "badge-green"
+                : hospital.status === "DIVERT"
+                  ? "badge-amber"
+                  : "badge-red pulse-badge"
+            }`}
+          >
+            {hospital.status === "UNKNOWN" ? "UNKNOWN — call hospital" : hospital.status}
+          </span>
+          <span className="badge badge-slate">Free bays: {hospital.free_resus_bays}</span>
+          <span className={`badge ${hospital.ct_available ? "badge-green" : "badge-red"}`}>
+            CT: {hospital.ct_available ? "UP" : "DOWN"}
+          </span>
+          {hospital.designated && <span className="badge badge-blue">PM-RAHAT</span>}
+        </div>
+        <div className="muted">Capabilities: {hospital.capabilities.join(", ")}</div>
+      </div>
+
+      <div className="card stack">
+        <h2 style={{ margin: 0, fontSize: "16px" }}>1-Tap Status Override</h2>
+        <div className="grid-2">
+          {ACTIONS.map((item) => (
+            <button
+              key={item.action}
+              type="button"
+              className={item.btnClass}
+              disabled={busy}
+              onClick={() => void handleAction(item.action)}
+              style={{ flexDirection: "column", alignItems: "flex-start", padding: "12px" }}
+            >
+              <span>{item.label}</span>
+              <span style={{ fontSize: "11px", fontWeight: 500, opacity: 0.92 }}>
+                {item.desc}
+              </span>
+            </button>
+          ))}
+        </div>
+        {statusMsg && <div className="alert alert-info">{statusMsg}</div>}
+      </div>
+
+      <div className="card stack">
+        <h2 style={{ margin: 0, fontSize: "16px" }}>
+          Inbound Anonymous Cases ({inbound.length}) — {incident.id}
+        </h2>
+        {inbound.length === 0 ? (
+          <div className="muted">No victims currently routed to {hospital.id}.</div>
+        ) : (
+          inbound.map((a) => {
+            const victim = victimById.get(a.victim_id);
+            return (
+              <div
+                key={a.victim_id}
+                className="card"
+                style={{ marginTop: 0, background: "#f8fafc" }}
+              >
+                <div className="row-between">
+                  <strong>
+                    {a.victim_id} (zero PII) · Trip #{a.trip_number}
+                  </strong>
+                  <div className="row">
+                    {victim && (
+                      <span
+                        className={`badge ${
+                          victim.priority === "RED"
+                            ? "badge-red"
+                            : victim.priority === "YELLOW"
+                              ? "badge-amber"
+                              : "badge-green"
+                        }`}
+                      >
+                        {victim.priority}
+                      </span>
+                    )}
+                    {victim?.unstable && (
+                      <span className="badge badge-red">UNSTABLE</span>
+                    )}
+                  </div>
+                </div>
+                <div className="muted" style={{ marginTop: "6px" }}>
+                  ETA total: <strong>{a.total_min.toFixed(1)} min</strong> (drive{" "}
+                  {a.drive_min}m, queue {a.queue_min}m) · Status: {a.status}
+                </div>
+                {victim?.required_capabilities.length ? (
+                  <div className="muted">
+                    Required: {victim.required_capabilities.join(", ")}
+                  </div>
+                ) : null}
+                {victim?.unstable && (
+                  <div className="alert alert-danger" style={{ marginTop: "8px" }}>
+                    UNSTABLE victim — DIVERT is advisory only and never blocks arrival for
+                    stabilisation (Hard Rule 5).
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
     </section>
   );
 }
