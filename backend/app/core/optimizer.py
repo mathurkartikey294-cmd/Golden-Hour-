@@ -518,7 +518,11 @@ def _prepare_problem(
         prev_h = hospital_by_id.get(existing.hospital_id)
         if prev_h is None:
             continue
-        if any(h.id == prev_h.id for h in pool_by_victim[victim.id]):
+        if (
+            victim.id not in mid_transit_locked_victims
+            and any(h.id == prev_h.id for h in pool_by_victim[victim.id])
+            and _hospital_meets_capabilities(prev_h, victim.required_capabilities)
+        ):
             eligible_keep_hospital[victim.id] = prev_h.id
 
     return _ProblemData(
