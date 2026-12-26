@@ -57,8 +57,7 @@ Record every non-obvious trade-off, simplification, or human ER feedback change 
 - **Decision:**
   - **`T22` (Hinglish voice intake):** Use Whisper (`faster-whisper`) for offline Hinglish/Hindi voice-to-text, with text/button fallback (`T09`) always available (optional Gemini audio fallback when online). Handle both Devanagari and Roman Hinglish outputs.
   - **`T24` (Photo hazard check):** Fine-tune a pre-trained YOLO model on free Colab/Kaggle T4 GPU for `fire`, `smoke`, and `rollover` using licensed/own images only (no real victim faces/number plates). Keep `trapped` hint secondary (dispatcher confirmation required; optional Gemini Vision hint). Non-diagnostic only; delete media immediately after use.
-  - **Optional ML extension:** Crash-hotspot / ambulance pre-positioning predictor using public MoRTH / `data.gov.in` data (or clearly labelled synthetic data) — never black-box ML for triage or final hospital assignment (ADR-001 stands).
-- **Why:** Applies ML strictly to uncertain perception/forecasting tasks while keeping life-safety decisions rule-based and auditable.
+- **Why:** Applies ML strictly to uncertain perception tasks while keeping life-safety decisions rule-based and auditable. Hotspot pre-positioning and custom traffic-ETA ML are intentionally excluded (real-world fleet scarcity; use existing routing APIs like OSRM/Google Routes as ETA inputs and Google Maps for turn-by-turn navigation).
 
 ## ADR-010: Auto Telegram re-ping on paramedic triage update (`T13` note)
 - **Date:** 2026-12-26
