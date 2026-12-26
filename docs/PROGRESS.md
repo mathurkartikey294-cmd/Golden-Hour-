@@ -41,3 +41,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
 - **Changed:** Implemented JSON-only first-aid protocol router in `backend/app/ai/first_aid.py` with tag normalization, schema validation, deduplicated multi-tag lookup, placeholder detection, and safe `fallback` card handling; added unit tests in `backend/tests/test_first_aid.py`. Left `data/first_aid.json` untouched with `TODO_VERIFIED_TEXT` placeholders only (no medical text authored).
 - **Left:** Human team members must paste verified WHO / Indian Red Cross text and source URLs into `data/first_aid.json` before live use; Kartikey to review and merge PR into `main`.
 - **Problems:** None.
+
+### 2026-12-26 — T05 (Pushpit)
+- **Changed:** Implemented SQLite-backed `StateStore` with temporary timestamped hospital overrides (never modifying seed JSON files), ADR-006 Option (b) (`ACCEPT` clears only `no_bay`/`unknown` and preserves `ct_down`/`no_neuro` until explicit reset), temporary triage/optimizer stubs (labelled until Kartikey merges `T03`/`T04`), `WS /live` broadcaster (`LiveConnectionManager`), FastAPI REST endpoints (`/health`, `/intake`, `/incidents`, `/incidents/{id}`, `/incidents/{id}/optimize`, `/hospitals`, `/hospitals/{id}/respond`, `/ambulances`, `/ambulances/{id}/status`, `/victims/{id}/triage`), and `501` placeholders for `POST /incidents/{id}/split` and `POST /chaos` (held for `T07`). Added `backend/tests/test_api.py`.
+- **Left:** Swap temporary triage/optimizer stubs for Kartikey's `T03`/`T04` once merged; confirm ADR-006 Option (b) and explicit `CT_UP`/`NEURO_UP` contract actions in `T01`; Kartikey to review and merge PR into `main`.
+- **Problems:** None.
