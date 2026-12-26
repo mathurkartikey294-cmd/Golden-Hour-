@@ -62,7 +62,13 @@ A decision-support layer for emergency dispatchers that assigns multiple road-cr
 ## 6. Team Workflow (every agent must follow)
 1. Ask who you are working for (`Kartikey`, `Pushpit`, or `Attishay`) if unclear.
 2. `git pull` on `main`, read `docs/TASKS.md` and `docs/PROGRESS.md`.
-3. Take **ONE** task owned by that person whose dependencies are done. Branch: `<name>/<task-id>-short-title`.
+3. Take **ONE** task owned by that person whose dependencies are done. **BEFORE writing or editing ANY code**, verify you are NOT on `main` and create a new branch from the latest `main`:
+   ```bash
+   git checkout main && git pull
+   git checkout -b <name>/<task-id>-short-title
+   ```
+   *(Examples: `pushpit/T05-rest-ws-state`, `attishay/T08-gemini-intake`, `kartikey/T03-start-triage`. Windows PowerShell: use `;` instead of `&&`.)*
+   If the user has never used branches before, the agent MUST create/switch to the branch before editing files and briefly explain what it did in simple Hinglish.
 4. Edit only that owner's folders. Changes to `contracts/` need all three members' approval in the PR.
 5. Write tests, run them, show the real output. Never claim untested work is done.
 6. Small commits: `T03: add triage rules`. Open a PR and **STOP — do NOT merge your own PR**. **Kartikey reviews and merges** all PRs from Pushpit and Attishay into `main`. For **Kartikey's own PRs**, Pushpit or Attishay reviews (and checks CI) before Kartikey merges. Never push to `main`.

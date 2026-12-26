@@ -26,3 +26,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
 - **Changed:** Updated `AGENTS.md`, `README.md`, `docs/TASKS.md`, and `.github/pull_request_template.md` so Pushpit and Attishay do not self-merge PRs; Kartikey reviews and merges them into `main`.
 - **Left:** Enable GitHub branch protection / ruleset on `main` to enforce server-side.
 - **Problems:** None.
+
+### 2026-12-26 — Beginner branch-first guidance (Kartikey)
+- **Changed:** Strengthened Step 3 in `AGENTS.md` so agents create/verify a task branch before editing any file, and added a copy-paste branch & PR guide in `README.md` for first-time contributors.
+- **Left:** `T01` freeze and collaborator invites.
+- **Problems:** None.

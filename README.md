@@ -56,3 +56,25 @@ npm run dev
 
 ## Status
 **Bootstrap complete (structure, docs, contracts, seed data, stubs, CI).** No feature logic is implemented yet. Start with `T01` in [docs/TASKS.md](docs/TASKS.md).
+
+## First-Time Branch & PR Guide (No Direct Coding on `main`!)
+Never edit files directly on `main`. Always make a branch **before** writing code:
+
+```bash
+# 1. Start from latest main
+git checkout main
+git pull
+
+# 2. Create your own branch BEFORE writing any code
+git checkout -b <yourname>/<task-id>-short-title
+# Example: git checkout -b pushpit/T05-rest-ws-state
+
+# 3. Write code & run tests (pytest / npm run build), then commit
+git add .
+git commit -m "T05: add state store and REST routes"
+
+# 4. Push your branch (NOT main)
+git push -u origin <yourname>/<task-id>-short-title
+```
+
+5. Open GitHub → click **"Compare & pull request"** → fill the PR checklist → **STOP and wait**. Do **not** merge it yourself — **Kartikey will review and merge it into `main`**.
