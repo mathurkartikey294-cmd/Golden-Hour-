@@ -11,19 +11,19 @@ const VIEWS = [
     href: "/crew",
     title: "Ambulance Crew View (T14)",
     desc: "Adult START tap form, unstable flag, Google Maps deep link, and lifecycle status buttons.",
-    badge: "T14",
+    badge: "READY",
   },
   {
     href: "/hospital",
     title: "Hospital Response Card (T11)",
     desc: "Zero-PII inbound alerts with 1-tap ACCEPT / NO BAY / CT DOWN / NO NEURO overrides.",
-    badge: "T11",
+    badge: "READY",
   },
   {
     href: "/command",
     title: "Command Map (T11)",
     desc: "Leaflet + OpenStreetMap view of simulated hospitals, ambulances, routes, and UNKNOWN warnings.",
-    badge: "T11",
+    badge: "READY",
   },
   {
     href: "/replay",

@@ -30,7 +30,8 @@ function escapeHtml(raw: string): string {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export default function CommandMap({
@@ -43,10 +44,13 @@ export default function CommandMap({
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
 
+  const initialCenterRef = useRef<[number, number]>([incident.lat, incident.lng]);
+  const lastFittedIncidentIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     const map = L.map(containerRef.current, {
-      center: [incident.lat, incident.lng],
+      center: initialCenterRef.current,
       zoom: 12,
       scrollWheelZoom: true,
     });
@@ -62,7 +66,7 @@ export default function CommandMap({
       mapRef.current = null;
       layerGroupRef.current = null;
     };
-  }, [incident.lat, incident.lng]);
+  }, []);
 
   useEffect(() => {
     const group = layerGroupRef.current;
@@ -166,8 +170,9 @@ export default function CommandMap({
       ...hospitals.map((h): [number, number] => [h.lat, h.lng]),
       ...ambulances.map((a): [number, number] => [a.lat, a.lng]),
     ];
-    if (points.length > 1) {
+    if (points.length > 1 && lastFittedIncidentIdRef.current !== incident.id) {
       map.fitBounds(points, { padding: [24, 24], maxZoom: 13 });
+      lastFittedIncidentIdRef.current = incident.id;
     }
   }, [incident, hospitals, ambulances, assignments]);
 
