@@ -63,6 +63,18 @@ class IncidentStatus(str, Enum):
     SPLIT = "SPLIT"
 
 
+class ERLoad(str, Enum):
+    GREEN = "GREEN"
+    AMBER = "AMBER"
+    RED = "RED"
+
+
+class NeuroMode(str, Enum):
+    IN_HOUSE = "IN_HOUSE"
+    ON_CALL = "ON_CALL"
+    UNAVAILABLE = "UNAVAILABLE"
+
+
 class ChaosEventType(str, Enum):
     CT_DOWN = "CT_DOWN"
     NO_NEURO = "NO_NEURO"
@@ -100,6 +112,10 @@ class IntakeReport(BaseModel):
     hazards: list[str] = Field(default_factory=list)
     confidence: float = Field(..., ge=0.0, le=1.0)
     raw_text: str | None = None
+    direction: str | None = Field(
+        default=None,
+        description="Optional carriageway/side tag (e.g. NORTHBOUND, SOUTHBOUND, SERVICE_LANE).",
+    )
 
 
 class Victim(BaseModel):
@@ -142,6 +158,10 @@ class Incident(BaseModel):
     report_count: int = Field(default=1, ge=1)
     count_conflict: bool = False
     parent_incident_id: str | None = None
+    direction: str | None = Field(
+        default=None,
+        description="Optional carriageway/side tag to avoid merging opposite highway lanes.",
+    )
 
 
 class Hospital(BaseModel):
@@ -165,6 +185,9 @@ class Hospital(BaseModel):
     simulated: bool = True
     source_url: str | None = None
     source_date: str | None = None
+    er_load: ERLoad = ERLoad.GREEN
+    neuro_mode: NeuroMode | None = None
+    shift_updated_at: datetime | None = None
 
 
 class Ambulance(BaseModel):
@@ -197,6 +220,11 @@ class Assignment(BaseModel):
     status: AssignmentStatus = AssignmentStatus.ASSIGNED
     call_hospital: bool = False
     loading_min: float = Field(default=3.0, ge=0.0)
+    eta_hospital_remaining_min: float | None = Field(default=None, ge=0.0)
+    route_locked: bool = Field(
+        default=False,
+        description="True when ARRIVED or EN_ROUTE_HOSPITAL within <5 min gate lock.",
+    )
 
 
 # --- API Request / Event Schemas ---
@@ -209,6 +237,23 @@ class HospitalRespondRequest(BaseModel):
 
     action: HospitalRespondAction
     incident_id: str
+    note: str | None = None
+    actor_id: str | None = Field(
+        default=None,
+        description="Optional anonymous shift/role identifier recorded in immutable audit log.",
+    )
+
+
+class HospitalHeartbeatRequest(BaseModel):
+    """Payload for `POST /hospitals/{id}/heartbeat` (6-8 hr Shift Readiness Heartbeat)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    er_load: ERLoad = ERLoad.GREEN
+    ct_available: bool = True
+    neuro_mode: NeuroMode = NeuroMode.IN_HOUSE
+    free_resus_bays: int | None = Field(default=None, ge=0)
+    actor_id: str | None = None
     note: str | None = None
 
 
@@ -254,6 +299,7 @@ class AmbulanceStatusRequest(BaseModel):
     lat: float | None = Field(default=None, ge=-90.0, le=90.0)
     lng: float | None = Field(default=None, ge=-180.0, le=180.0)
     available_at: datetime | None = None
+    eta_hospital_remaining_min: float | None = Field(default=None, ge=0.0)
 
 
 class SplitIncidentRequest(BaseModel):

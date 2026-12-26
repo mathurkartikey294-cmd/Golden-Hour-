@@ -16,6 +16,7 @@ from backend.app.core.state import OptimizerFn, StateStore, stub_optimize
 from contracts.schemas import (
     AmbulanceStatusRequest,
     ChaosRequest,
+    HospitalHeartbeatRequest,
     HospitalRespondAction,
     HospitalRespondRequest,
     IntakeReport,
@@ -212,6 +213,7 @@ async def hospital_respond(
             HospitalRespondAction(body.action),
             body.incident_id,
             note=body.note,
+            actor_id=body.actor_id,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -248,6 +250,54 @@ async def hospital_respond(
         "incident_id": incident.id,
         "assignments": [a.model_dump(mode="json") for a in assignments],
         "rerouted_victims": rerouted,
+    }
+
+
+@router.post("/hospitals/{hospital_id}/heartbeat")
+async def hospital_heartbeat(
+    hospital_id: str,
+    body: HospitalHeartbeatRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """6-8 hr Shift Readiness Heartbeat (ADR-011): baseline ER load, CT, neuro mode."""
+    services = _get_services(request)
+    try:
+        hospital, override = services.store.apply_shift_heartbeat(hospital_id, body)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    await services.emit_event(
+        "HOSPITAL_UPDATED",
+        incident_id=None,
+        payload={
+            "hospital_id": hospital.id,
+            "action": "SHIFT_HEARTBEAT",
+            "er_load": hospital.er_load.value,
+            "ct_available": hospital.ct_available,
+            "neuro_mode": hospital.neuro_mode.value if hospital.neuro_mode else None,
+            "free_resus_bays": hospital.free_resus_bays,
+            "shift_updated_at": (
+                hospital.shift_updated_at.isoformat() if hospital.shift_updated_at else None
+            ),
+            "override": override.to_dict(),
+        },
+    )
+    return {
+        "hospital": hospital.model_dump(mode="json"),
+        "override": override.to_dict(),
+    }
+
+
+@router.get("/audit/overrides")
+def get_override_audit(
+    request: Request,
+    hospital_id: str | None = None,
+) -> dict[str, Any]:
+    """Immutable surge/fault/heartbeat audit log for 112 / CMO anti-dumping oversight."""
+    services = _get_services(request)
+    return {
+        "entries": services.store.list_override_audit(hospital_id=hospital_id),
+        "summary_by_hospital": services.store.get_override_summary(),
     }
 
 

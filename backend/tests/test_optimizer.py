@@ -944,3 +944,76 @@ def test_env_weights_and_greedy_fallback_guard(monkeypatch: pytest.MonkeyPatch) 
     # Invalid negative time limit raises ValueError cleanly.
     with pytest.raises(ValueError, match="time_limit_sec"):
         optimize_incident(_make_incident([v_red]), [h1], [_make_ambulance("A1")], [], _cfg(), time_limit_sec=0.0)
+
+
+def test_two_tier_unstable_prefers_much_closer_stabilization_er() -> None:
+    h_close_er = _make_hospital("H-ER-3M", capabilities=["trauma"], free_resus_bays=2)
+    h_far_neuro = _make_hospital(
+        "H-NEURO-15M", capabilities=["trauma", "ct", "neuro"], free_resus_bays=2
+    )
+    router = _MatrixRouter({("INC-TEST", "H-ER-3M"): 3.0, ("INC-TEST", "H-NEURO-15M"): 15.0})
+    v_unstable = _make_victim(
+        "V-UNS-HEAD",
+        Priority.RED,
+        unstable=True,
+        injury_tags=["head_injury", "severe_bleeding"],
+        required_capabilities=["trauma", "ct", "neuro"],
+    )
+    v_stable = _make_victim(
+        "V-STB-HEAD",
+        Priority.RED,
+        unstable=False,
+        injury_tags=["head_injury"],
+        required_capabilities=["trauma", "ct", "neuro"],
+    )
+    result = optimize_incident(
+        _make_incident([v_unstable, v_stable]),
+        [h_close_er, h_far_neuro],
+        [_make_ambulance("A1"), _make_ambulance("A2")],
+        [],
+        _cfg(),
+        routing_provider=router,
+    )
+    by_vid = {a.victim_id: a for a in result}
+    assert by_vid["V-UNS-HEAD"].hospital_id == "H-ER-3M"
+    assert "two-tier: nearest stabilization ER" in by_vid["V-UNS-HEAD"].reason
+    assert by_vid["V-STB-HEAD"].hospital_id == "H-NEURO-15M"
+
+
+def test_mid_transit_under_5min_route_lock_prevents_reroute_on_ct_down() -> None:
+    h_main = _make_hospital("H-MAIN", capabilities=["trauma", "ct", "neuro"], free_resus_bays=2)
+    h_alt = _make_hospital("H-ALT", capabilities=["trauma", "ct", "neuro"], free_resus_bays=2)
+    router = _MatrixRouter({("INC-TEST", "H-MAIN"): 3.0, ("INC-TEST", "H-ALT"): 14.0})
+    v_head = _make_victim(
+        "V-HEAD",
+        Priority.RED,
+        injury_tags=["head_injury"],
+        required_capabilities=["trauma", "ct", "neuro"],
+    )
+    existing = [
+        Assignment(
+            victim_id="V-HEAD",
+            ambulance_id="A1",
+            hospital_id="H-MAIN",
+            eta_scene_min=2.0,
+            drive_min=3.0,
+            queue_min=0.0,
+            total_min=8.0,
+            reason="initial",
+            trip_number=1,
+            status=AssignmentStatus.EN_ROUTE_HOSPITAL,
+            eta_hospital_remaining_min=2.5,
+        )
+    ]
+    h_main_ct_down = h_main.model_copy(update={"ct_available": False})
+    after = optimize_incident(
+        _make_incident([v_head]),
+        [h_main_ct_down, h_alt],
+        [_make_ambulance("A1")],
+        existing,
+        _cfg(),
+        routing_provider=router,
+    )
+    assert after[0].hospital_id == "H-MAIN"
+    assert after[0].route_locked is True
+    assert "ROUTE LOCKED (<5m to gate)" in after[0].reason

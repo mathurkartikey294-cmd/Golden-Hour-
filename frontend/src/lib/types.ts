@@ -7,6 +7,8 @@ export type Priority = "RED" | "YELLOW" | "GREEN" | "BLACK";
 export type TriageSource = "BYSTANDER" | "PARAMEDIC";
 export type HospitalStatus = "ACCEPT" | "DIVERT" | "UNKNOWN";
 export type HospitalRespondAction = "ACCEPT" | "NO_BAY" | "CT_DOWN" | "NO_NEURO";
+export type ERLoad = "GREEN" | "AMBER" | "RED";
+export type NeuroMode = "IN_HOUSE" | "ON_CALL" | "UNAVAILABLE";
 export type AmbulanceType = "BLS" | "ALS";
 export type AssignmentStatus =
   | "ASSIGNED"
@@ -37,6 +39,7 @@ export interface IntakeReport {
   hazards: string[];
   confidence: number;
   raw_text: string | null;
+  direction?: string | null;
 }
 
 export interface Victim {
@@ -70,6 +73,7 @@ export interface Incident {
   report_count: number;
   count_conflict: boolean;
   parent_incident_id: string | null;
+  direction?: string | null;
 }
 
 export interface Hospital {
@@ -86,6 +90,9 @@ export interface Hospital {
   simulated: boolean;
   source_url: string | null;
   source_date: string | null;
+  er_load?: ERLoad;
+  neuro_mode?: NeuroMode | null;
+  shift_updated_at?: string | null;
 }
 
 export interface Ambulance {
@@ -110,6 +117,8 @@ export interface Assignment {
   status: AssignmentStatus;
   call_hospital: boolean;
   loading_min: number;
+  eta_hospital_remaining_min?: number | null;
+  route_locked?: boolean;
 }
 
 export interface IncidentBundle {
@@ -121,6 +130,32 @@ export interface HospitalRespondRequest {
   action: HospitalRespondAction;
   incident_id: string;
   note?: string;
+  actor_id?: string | null;
+}
+
+export interface HospitalHeartbeatRequest {
+  er_load: ERLoad;
+  ct_available: boolean;
+  neuro_mode: NeuroMode;
+  free_resus_bays?: number | null;
+  actor_id?: string | null;
+  note?: string | null;
+}
+
+export interface OverrideAuditEntry {
+  seq: number;
+  hospital_id: string;
+  action: string;
+  incident_id: string | null;
+  actor_id: string | null;
+  note: string | null;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface OverrideAuditResponse {
+  entries: OverrideAuditEntry[];
+  summary_by_hospital: Record<string, Record<string, number>>;
 }
 
 export interface TriageUpdateRequest {
@@ -142,6 +177,7 @@ export interface AmbulanceStatusRequest {
   lat?: number | null;
   lng?: number | null;
   available_at?: string | null;
+  eta_hospital_remaining_min?: number | null;
 }
 
 export interface LiveEvent {

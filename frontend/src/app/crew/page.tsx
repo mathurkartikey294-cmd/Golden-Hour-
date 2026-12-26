@@ -30,6 +30,74 @@ const LIFECYCLE_STEPS: AssignmentStatus[] = [
   "ARRIVED",
 ];
 
+const QUICK_EMT_PRESETS: {
+  id: string;
+  label: string;
+  btnClass: string;
+  tags: string[];
+  canWalk: TriBool;
+  breathingAfterAirway: TriBool;
+  obeysCommands: TriBool;
+  airwayCompromised: TriBool;
+  uncontrolledBleeding: TriBool;
+}[] = [
+  {
+    id: "bleed",
+    label: "CRITICAL BLEED (RED / UNSTABLE)",
+    btnClass: "btn btn-red",
+    tags: ["severe_bleeding"],
+    canWalk: false,
+    breathingAfterAirway: true,
+    obeysCommands: true,
+    airwayCompromised: false,
+    uncontrolledBleeding: true,
+  },
+  {
+    id: "airway",
+    label: "AIRWAY / UNCONSCIOUS (RED / UNSTABLE)",
+    btnClass: "btn btn-red",
+    tags: ["unconscious_breathing"],
+    canWalk: false,
+    breathingAfterAirway: true,
+    obeysCommands: false,
+    airwayCompromised: true,
+    uncontrolledBleeding: false,
+  },
+  {
+    id: "head",
+    label: "HEAD INJURY (RED)",
+    btnClass: "btn btn-amber",
+    tags: ["head_injury"],
+    canWalk: false,
+    breathingAfterAirway: true,
+    obeysCommands: false,
+    airwayCompromised: false,
+    uncontrolledBleeding: false,
+  },
+  {
+    id: "fracture",
+    label: "FRACTURE (YELLOW)",
+    btnClass: "btn btn-chip",
+    tags: ["limb_fracture"],
+    canWalk: false,
+    breathingAfterAirway: true,
+    obeysCommands: true,
+    airwayCompromised: false,
+    uncontrolledBleeding: false,
+  },
+  {
+    id: "walking",
+    label: "WALKING (GREEN)",
+    btnClass: "btn btn-green",
+    tags: ["minor_cut"],
+    canWalk: true,
+    breathingAfterAirway: true,
+    obeysCommands: true,
+    airwayCompromised: false,
+    uncontrolledBleeding: false,
+  },
+];
+
 function previewParamedicStart(req: TriageUpdateRequest): {
   priority: Priority;
   unstable: boolean;
@@ -284,12 +352,18 @@ export default function CrewPage() {
     }
   };
 
-  const handleStatus = async (status: AssignmentStatus) => {
+  const handleStatus = async (status: AssignmentStatus, etaRemainingMin?: number) => {
     if (!ambulance || !assignment) return;
     if (assignment.status === "ARRIVED" && status !== "ARRIVED") {
       setMessage("ARRIVED assignments cannot revert or be rerouted (Rule 8).");
       return;
     }
+
+    const willLock =
+      status === "ARRIVED" ||
+      (status === "EN_ROUTE_HOSPITAL" &&
+        etaRemainingMin !== undefined &&
+        etaRemainingMin < 5);
 
     setBusy(true);
     setMessage(null);
@@ -297,6 +371,7 @@ export default function CrewPage() {
       const res = await api.updateAmbulanceStatus(ambulance.id, {
         status,
         victim_id: assignment.victim_id,
+        eta_hospital_remaining_min: etaRemainingMin ?? null,
       });
       setAmbulances((prev) =>
         prev.map((a) => (a.id === res.ambulance.id ? res.ambulance : a)),
@@ -309,19 +384,42 @@ export default function CrewPage() {
           ),
         );
       }
-      setMessage(`Updated ${ambulance.id} status -> ${status}.`);
+      setMessage(
+        `Updated ${ambulance.id} status -> ${status}` +
+          `${willLock ? " (ROUTE LOCKED <5m to gate)" : ""}.`,
+      );
       setMode("live");
     } catch {
       setAssignments((prev) =>
         prev.map((a) =>
-          a.victim_id === assignment.victim_id ? { ...a, status } : a,
+          a.victim_id === assignment.victim_id
+            ? {
+                ...a,
+                status,
+                eta_hospital_remaining_min: etaRemainingMin ?? a.eta_hospital_remaining_min,
+                route_locked: willLock || Boolean(a.route_locked),
+              }
+            : a,
         ),
       );
-      setMessage(`MOCK MODE: updated ${ambulance.id} status -> ${status}.`);
+      setMessage(
+        `MOCK MODE: updated ${ambulance.id} status -> ${status}` +
+          `${willLock ? " (ROUTE LOCKED <5m to gate)" : ""}.`,
+      );
       setMode("mock");
     } finally {
       setBusy(false);
     }
+  };
+
+  const applyPreset = (preset: (typeof QUICK_EMT_PRESETS)[number]) => {
+    setCanWalk(preset.canWalk);
+    setBreathingAfterAirway(preset.breathingAfterAirway);
+    setObeysCommands(preset.obeysCommands);
+    setAirwayCompromised(preset.airwayCompromised);
+    setUncontrolledBleeding(preset.uncontrolledBleeding);
+    setInjuryTags(preset.tags);
+    setMessage(`1-tap preset loaded: ${preset.label}. Tap "Save START & Re-plan" to confirm.`);
   };
 
   const mapsUrl = hospital
@@ -445,6 +543,9 @@ export default function CrewPage() {
                 </a>
               )}
               <span className="badge badge-blue">Status: {assignment.status}</span>
+              {assignment.route_locked && (
+                <span className="badge badge-dark">ROUTE LOCKED (&lt;5m / ARRIVED)</span>
+              )}
             </div>
           </div>
         ) : (
@@ -472,6 +573,14 @@ export default function CrewPage() {
                 </button>
               );
             })}
+            <button
+              type="button"
+              disabled={busy || assignment.status === "ARRIVED"}
+              className="btn btn-amber"
+              onClick={() => void handleStatus("EN_ROUTE_HOSPITAL", 3)}
+            >
+              &lt;5m from Gate (Lock Route)
+            </button>
           </div>
         </div>
       )}
@@ -480,84 +589,103 @@ export default function CrewPage() {
         <form onSubmit={handleSubmitStart} className="card stack">
           <div>
             <h2 style={{ margin: "0 0 4px", fontSize: "16px" }}>
-              Adult START Triage (Paramedic Override)
+              Solo-EMT 1-Tap Mode (ADR-011)
             </h2>
             <p className="muted" style={{ marginTop: 0 }}>
-              Configurable heuristic threshold: RR &gt; 30 =&gt; RED. Missing vitals never
-              count as normal. BLACK requires paramedic airway-opened confirmation.
+              Pick one big preset button (pre-filled &amp; editable) — detailed START
+              vitals below are optional so a solo EMT is never delayed.
             </p>
-          </div>
-
-          <TriField label="Can walk?" value={canWalk} onChange={setCanWalk} />
-          <TriField
-            label="Breathing after airway opened?"
-            hint="Only paramedic NO sets BLACK"
-            value={breathingAfterAirway}
-            onChange={setBreathingAfterAirway}
-          />
-
-          <div style={{ padding: "10px 0", borderBottom: "1px solid #e2e8f0" }}>
-            <label htmlFor="resp-rate" className="label">
-              Respiratory Rate (breaths / min, optional)
-            </label>
-            <input
-              id="resp-rate"
-              type="number"
-              min={0}
-              max={120}
-              className="input"
-              placeholder="e.g. 22 (>30 triggers RED)"
-              value={respRate}
-              onChange={(e) => setRespRate(e.target.value)}
-            />
-          </div>
-
-          <TriField
-            label="Radial pulse present?"
-            hint="NO triggers RED"
-            value={radialPulse}
-            onChange={setRadialPulse}
-          />
-          <TriField
-            label="Capillary refill > 2s?"
-            hint="YES triggers RED"
-            value={capRefillGt2}
-            onChange={setCapRefillGt2}
-          />
-          <TriField
-            label="Obeys simple commands?"
-            hint="NO triggers RED"
-            value={obeysCommands}
-            onChange={setObeysCommands}
-          />
-          <TriField
-            label="Airway compromised? (UNSTABLE)"
-            hint="Rule 5: DIVERT never blocks UNSTABLE"
-            value={airwayCompromised}
-            onChange={setAirwayCompromised}
-          />
-          <TriField
-            label="Uncontrolled bleeding? (UNSTABLE)"
-            hint="Rule 5: DIVERT never blocks UNSTABLE"
-            value={uncontrolledBleeding}
-            onChange={setUncontrolledBleeding}
-          />
-
-          <div>
-            <span className="label">Injury tags</span>
             <div className="row">
-              {INJURY_TAG_OPTIONS.map((tag) => (
+              {QUICK_EMT_PRESETS.map((preset) => (
                 <button
-                  key={tag}
+                  key={preset.id}
                   type="button"
-                  className={`btn btn-chip ${injuryTags.includes(tag) ? "active" : ""}`}
-                  onClick={() => toggleTag(tag)}
+                  className={preset.btnClass}
+                  onClick={() => applyPreset(preset)}
                 >
-                  {tag.replace(/_/g, " ")}
+                  {preset.label}
                 </button>
               ))}
             </div>
           </div>
+
+          <details>
+            <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: "14px" }}>
+              Expand detailed adult START vitals (optional)
+            </summary>
+            <div className="stack" style={{ marginTop: "8px" }}>
+              <TriField label="Can walk?" value={canWalk} onChange={setCanWalk} />
+              <TriField
+                label="Breathing after airway opened?"
+                hint="Only paramedic NO sets BLACK"
+                value={breathingAfterAirway}
+                onChange={setBreathingAfterAirway}
+              />
+
+              <div style={{ padding: "10px 0", borderBottom: "1px solid #e2e8f0" }}>
+                <label htmlFor="resp-rate" className="label">
+                  Respiratory Rate (breaths / min, optional)
+                </label>
+                <input
+                  id="resp-rate"
+                  type="number"
+                  min={0}
+                  max={120}
+                  className="input"
+                  placeholder="e.g. 22 (>30 triggers RED)"
+                  value={respRate}
+                  onChange={(e) => setRespRate(e.target.value)}
+                />
+              </div>
+
+              <TriField
+                label="Radial pulse present?"
+                hint="NO triggers RED"
+                value={radialPulse}
+                onChange={setRadialPulse}
+              />
+              <TriField
+                label="Capillary refill > 2s?"
+                hint="YES triggers RED"
+                value={capRefillGt2}
+                onChange={setCapRefillGt2}
+              />
+              <TriField
+                label="Obeys simple commands?"
+                hint="NO triggers RED"
+                value={obeysCommands}
+                onChange={setObeysCommands}
+              />
+              <TriField
+                label="Airway compromised? (UNSTABLE)"
+                hint="Two-tier: routes to fastest stabilization ER; DIVERT never blocks"
+                value={airwayCompromised}
+                onChange={setAirwayCompromised}
+              />
+              <TriField
+                label="Uncontrolled bleeding? (UNSTABLE)"
+                hint="Two-tier: routes to fastest stabilization ER; DIVERT never blocks"
+                value={uncontrolledBleeding}
+                onChange={setUncontrolledBleeding}
+              />
+
+              <div>
+                <span className="label">Injury tags</span>
+                <div className="row">
+                  {INJURY_TAG_OPTIONS.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      className={`btn btn-chip ${injuryTags.includes(tag) ? "active" : ""}`}
+                      onClick={() => toggleTag(tag)}
+                    >
+                      {tag.replace(/_/g, " ")}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </details>
 
           <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy ? "Saving START Triage..." : "Save START & Re-plan"}

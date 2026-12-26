@@ -141,6 +141,10 @@ class _ProblemData:
     existing_by_victim: dict[str, Assignment]
     pool_by_victim: dict[str, list[Hospital]]
     fallback_used_victims: set[str]
+    stabilization_tier_victims: set[str]
+    transfer_penalty_by_vh: dict[tuple[str, str], float]
+    mid_transit_locked_victims: set[str]
+    route_lock_min: float
     eligible_keep_hospital: dict[str, str]
     force_reevaluate_victims: set[str]
 
@@ -216,25 +220,37 @@ def _hospital_meets_capabilities(hospital: Hospital, required_caps: Sequence[str
 def _eligible_hospitals(
     victim: Victim,
     hospitals: Sequence[Hospital],
-) -> tuple[list[Hospital], bool]:
-    """Return `(eligible_pool, used_unstable_fallback)` for a victim."""
+) -> tuple[list[Hospital], bool, bool]:
+    """Return `(eligible_pool, used_unstable_fallback, allow_two_tier_stabilize)` for a victim.
+
+    ADR-011 Two-Tier Routing:
+    - `UNSTABLE` victims may route to any `trauma`-capable stabilization ER (even if
+      `ct`/`neuro` are absent or down) rather than bypassing a close ER for a distant
+      definitive-care center. Full-capability hospitals remain preferred when close
+      (via `stabilize_transfer_penalty_min`).
+    - `DIVERT` is strictly advisory for `UNSTABLE` victims and never blocks stabilization.
+    """
     capable = [h for h in hospitals if _hospital_meets_capabilities(h, victim.required_capabilities)]
-    used_fallback = False
-    if not capable:
-        if not victim.unstable:
-            return [], False
-        used_fallback = True
+    if victim.unstable:
         trauma_hospitals = [
             h for h in hospitals if "trauma" in {c.strip().lower() for c in h.capabilities}
         ]
-        capable = trauma_hospitals if trauma_hospitals else list(hospitals)
+        if capable:
+            # Merge trauma-only stabilization ERs into the pool so a far definitive-care
+            # center cannot force an unstable victim past a much closer trauma ER.
+            capable_ids = {h.id for h in capable}
+            pool = list(capable)
+            for th in trauma_hospitals:
+                if th.id not in capable_ids:
+                    pool.append(th)
+            return pool, False, len(pool) > len(capable)
+        return (trauma_hospitals if trauma_hospitals else list(hospitals)), True, False
 
-    if victim.unstable:
-        # Rule 5: DIVERT is advisory for UNSTABLE victims and never blocks stabilization.
-        return capable, used_fallback
+    if not capable:
+        return [], False, False
 
     non_divert = [h for h in capable if h.status != HospitalStatus.DIVERT]
-    return (non_divert if non_divert else capable), used_fallback
+    return (non_divert if non_divert else capable), False, False
 
 
 def _initial_wait_min(amb: Ambulance, incident: Incident) -> float:
@@ -344,6 +360,13 @@ def _prepare_problem(
     als_max_extra_min = _validate_non_negative(
         config.als_max_extra_wait_min, "als_max_extra_wait_min"
     )
+    route_lock_min = _validate_non_negative(
+        getattr(config, "route_lock_min", 5.0), "route_lock_min"
+    )
+    stabilize_transfer_penalty_min = _validate_non_negative(
+        getattr(config, "stabilize_transfer_penalty_min", 4.0),
+        "stabilize_transfer_penalty_min",
+    )
 
     existing_by_victim = _dedup_existing(existing_assignments)
     victim_by_id: dict[str, Victim] = {}
@@ -376,19 +399,42 @@ def _prepare_problem(
     pending_victims: list[Victim] = []
     pool_by_victim: dict[str, list[Hospital]] = {}
     fallback_used_victims: set[str] = set()
+    stabilization_tier_victims: set[str] = set()
+    transfer_penalty_by_vh: dict[tuple[str, str], float] = {}
+    mid_transit_locked_victims: set[str] = set()
     for victim in sorted(
         unique_victims,
         key=lambda v: (_PRIORITY_RANK[v.priority], 0 if v.unstable else 1, v.id),
     ):
         if victim.id in arrived_by_victim or victim.priority == Priority.BLACK:
             continue
-        pool, used_fallback = _eligible_hospitals(victim, sorted_hospitals)
+        existing = existing_by_victim.get(victim.id)
+        # ADR-011: <5 min mid-transit route lock (never auto-reroute near the hospital gate).
+        if (
+            existing is not None
+            and existing.status == AssignmentStatus.EN_ROUTE_HOSPITAL
+            and existing.eta_hospital_remaining_min is not None
+            and existing.eta_hospital_remaining_min < route_lock_min
+            and existing.hospital_id in hospital_by_id
+        ):
+            locked_h = hospital_by_id[existing.hospital_id]
+            pending_victims.append(victim)
+            pool_by_victim[victim.id] = [locked_h]
+            mid_transit_locked_victims.add(victim.id)
+            continue
+
+        pool, used_fallback, allow_two_tier = _eligible_hospitals(victim, sorted_hospitals)
         if not pool:
             continue
         pending_victims.append(victim)
         pool_by_victim[victim.id] = pool
         if used_fallback:
             fallback_used_victims.add(victim.id)
+        elif allow_two_tier:
+            stabilization_tier_victims.add(victim.id)
+            for hosp in pool:
+                if not _hospital_meets_capabilities(hosp, victim.required_capabilities):
+                    transfer_penalty_by_vh[(victim.id, hosp.id)] = stabilize_transfer_penalty_min
 
     # 3. Lock ambulance/ETA/trip/status for in-flight existing assignments if ambulance still exists.
     locked_by_victim: dict[str, _InFlightLock] = {}
@@ -506,6 +552,10 @@ def _prepare_problem(
         existing_by_victim=existing_by_victim,
         pool_by_victim=pool_by_victim,
         fallback_used_victims=fallback_used_victims,
+        stabilization_tier_victims=stabilization_tier_victims,
+        transfer_penalty_by_vh=transfer_penalty_by_vh,
+        mid_transit_locked_victims=mid_transit_locked_victims,
+        route_lock_min=route_lock_min,
         eligible_keep_hospital=eligible_keep_hospital,
         force_reevaluate_victims=set(force_reevaluate_victims),
     )
@@ -528,6 +578,18 @@ def _format_reasons(
     ]
     if victim.id in data.fallback_used_victims:
         reasons.append("UNSTABLE fallback hospital")
+    elif (
+        victim.id in data.stabilization_tier_victims
+        and not _hospital_meets_capabilities(hospital, victim.required_capabilities)
+    ):
+        reasons.append("two-tier: nearest stabilization ER (secondary transfer for definitive care)")
+    if victim.id in data.mid_transit_locked_victims:
+        if not _hospital_meets_capabilities(hospital, victim.required_capabilities):
+            reasons.append(
+                f"ROUTE LOCKED (<{data.route_lock_min:g}m to gate) — stabilize & secondary transfer"
+            )
+        else:
+            reasons.append(f"ROUTE LOCKED (<{data.route_lock_min:g}m to gate)")
     if hospital.designated:
         reasons.append("PM-RAHAT tie-breaker")
     if victim.unstable and hospital.status == HospitalStatus.DIVERT:
@@ -622,7 +684,7 @@ def _assemble_assignments(
         if victim.id in chosen
     ]
     results_by_victim: dict[str, Assignment] = {
-        vid: assignment.model_copy(deep=True)
+        vid: assignment.model_copy(update={"route_locked": True}, deep=True)
         for vid, assignment in data.arrived_by_victim.items()
     }
     for victim in data.pending_victims:
@@ -642,6 +704,12 @@ def _assemble_assignments(
             all_assignments=summary_rows,
             als_fallback_used=als_fallback_used,
         )
+        existing = data.existing_by_victim.get(victim.id)
+        remaining_eta = (
+            existing.eta_hospital_remaining_min
+            if existing is not None and existing.status == AssignmentStatus.EN_ROUTE_HOSPITAL
+            else None
+        )
         results_by_victim[victim.id] = Assignment(
             victim_id=victim.id,
             ambulance_id=amb.id,
@@ -655,6 +723,8 @@ def _assemble_assignments(
             status=status,
             call_hospital=call_hospital,
             loading_min=data.loading_min,
+            eta_hospital_remaining_min=remaining_eta,
+            route_locked=victim.id in data.mid_transit_locked_victims,
         )
 
     ordered: list[Assignment] = []
@@ -928,7 +998,11 @@ def _solve_cp_sat_once(
             for h in data.pool_by_victim[victim.id]
         )
         v_status_pen_expr = sum(
-            _to_ticks(_status_penalty_min(victim, h, data)) * hosp_var[(victim.id, h.id)]
+            _to_ticks(
+                _status_penalty_min(victim, h, data)
+                + data.transfer_penalty_by_vh.get((victim.id, h.id), 0.0)
+            )
+            * hosp_var[(victim.id, h.id)]
             for h in data.pool_by_victim[victim.id]
         )
         v_switch_expr = 0
@@ -1096,7 +1170,8 @@ def _greedy_fallback(
                 + data.loading_min
                 + drive_min
                 + queue_min
-                + _status_penalty_min(victim, hosp, data),
+                + _status_penalty_min(victim, hosp, data)
+                + data.transfer_penalty_by_vh.get((victim.id, hosp.id), 0.0),
                 2,
             )
             return (eff, 0 if hosp.designated else 1, hosp.id, drive_min, queue_min)

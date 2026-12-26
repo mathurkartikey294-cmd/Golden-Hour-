@@ -15,6 +15,7 @@ import type {
   Hospital,
   Incident,
   LiveEvent,
+  OverrideAuditResponse,
   Priority,
 } from "@/lib/types";
 
@@ -47,6 +48,7 @@ export default function CommandPage() {
   const [wsStatus, setWsStatus] = useState<"disconnected" | "connected">("disconnected");
   const [lastEvent, setLastEvent] = useState<string>("Using simulated mock fixtures");
   const [busy, setBusy] = useState(false);
+  const [audit, setAudit] = useState<OverrideAuditResponse | null>(null);
 
   const selectedIncidentIdRef = useRef<string>(MOCK_INCIDENT.id);
 
@@ -59,6 +61,12 @@ export default function CommandPage() {
       ]);
       setHospitals(hospList);
       setAmbulances(ambList);
+      try {
+        const auditRes = await api.getOverrideAudit();
+        setAudit(auditRes);
+      } catch {
+        // Audit endpoint optional during offline mock mode.
+      }
       if (incList.length > 0) {
         setIncidents(incList);
         const preferred = preferredIncidentId ?? selectedIncidentIdRef.current;
@@ -284,6 +292,11 @@ export default function CommandPage() {
                     </td>
                     <td>
                       <span className="badge badge-blue">{a.status}</span>
+                      {a.route_locked && (
+                        <div>
+                          <span className="badge badge-dark">ROUTE LOCKED (&lt;5m)</span>
+                        </div>
+                      )}
                     </td>
                     <td className="muted">{a.reason}</td>
                   </tr>
@@ -315,14 +328,58 @@ export default function CommandPage() {
                 <span className={`badge ${h.ct_available ? "badge-green" : "badge-red"}`}>
                   CT: {h.ct_available ? "UP" : "DOWN"}
                 </span>
+                <span
+                  className={`badge ${
+                    (h.er_load ?? "GREEN") === "GREEN"
+                      ? "badge-green"
+                      : h.er_load === "AMBER"
+                        ? "badge-amber"
+                        : "badge-red"
+                  }`}
+                >
+                  ER: {h.er_load ?? "GREEN"}
+                </span>
                 {h.designated && <span className="badge badge-blue">PM-RAHAT</span>}
               </div>
               <div className="muted" style={{ marginTop: "6px" }}>
                 Caps: {h.capabilities.join(", ")}
+                {h.neuro_mode ? ` · Neuro: ${h.neuro_mode}` : ""}
               </div>
             </div>
           ))}
         </div>
+      </div>
+
+      <div className="card">
+        <h2 style={{ margin: "0 0 8px", fontSize: "17px" }}>
+          112 Override Audit Log (Anti-Dumping Oversight)
+        </h2>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Every `ER LOAD RED`, `CT DOWN`, `NO NEURO`, `UNKNOWN`, and shift heartbeat is
+          appended immutably (never overwritten).
+        </p>
+        {audit && Object.keys(audit.summary_by_hospital).length > 0 ? (
+          <div className="grid-3">
+            {Object.entries(audit.summary_by_hospital).map(([hid, counts]) => (
+              <div key={hid} className="card" style={{ marginTop: 0, background: "#f8fafc" }}>
+                <strong>{hid}</strong>
+                <div className="row" style={{ marginTop: "6px" }}>
+                  {Object.entries(counts).map(([action, count]) => (
+                    <span key={action} className="badge badge-slate">
+                      {action}: {count}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="muted">
+            {dataSource === "live"
+              ? "No fault or surge overrides recorded yet."
+              : "Live backend offline — audit counts appear automatically when API connects."}
+          </div>
+        )}
       </div>
     </section>
   );

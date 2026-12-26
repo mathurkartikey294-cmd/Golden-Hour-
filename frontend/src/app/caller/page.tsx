@@ -69,6 +69,7 @@ export default function CallerPage() {
   const [text, setText] = useState("");
   const [lat, setLat] = useState(String(DEFAULT_SCENE_COORDS.lat));
   const [lng, setLng] = useState(String(DEFAULT_SCENE_COORDS.lng));
+  const [direction, setDirection] = useState<string>("");
   const [victimCount, setVictimCount] = useState(1);
   const [injuryTags, setInjuryTags] = useState<string[]>([]);
   const [hazards, setHazards] = useState<string[]>(["vehicle_collision"]);
@@ -159,6 +160,7 @@ export default function CallerPage() {
       hazards,
       confidence: text.trim() ? 0.65 : 0.6,
       raw_text: text.trim() || null,
+      direction: direction || null,
     };
 
     try {
@@ -247,6 +249,25 @@ export default function CallerPage() {
             </button>
           </div>
           {gpsMsg && <div className="muted">{gpsMsg}</div>}
+
+          <div>
+            <label htmlFor="direction-select" className="label">
+              Highway side / lane (optional — prevents opposite-lane U-turn mix-up)
+            </label>
+            <select
+              id="direction-select"
+              className="select"
+              value={direction}
+              onChange={(e) => setDirection(e.target.value)}
+            >
+              <option value="">Unknown / city road</option>
+              <option value="NORTHBOUND">Northbound</option>
+              <option value="SOUTHBOUND">Southbound</option>
+              <option value="EASTBOUND">Eastbound</option>
+              <option value="WESTBOUND">Westbound</option>
+              <option value="SERVICE_LANE">Service lane</option>
+            </select>
+          </div>
         </div>
 
         <div className="card stack">
