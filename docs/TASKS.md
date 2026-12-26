@@ -13,9 +13,9 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 | T01 | All | - | Freeze schemas and examples | TODO |
 | T02 | Kartikey | T01 | Seed 8 hospitals, 4 ambulances (simulated, Delhi) | DONE |
 | T03 | Kartikey | T01 | START triage + unstable flag | DONE |
-| T04 | Kartikey | T02, T03 | CP-SAT optimizer (routing helper merged) | IN_PROGRESS |
+| T04 | Kartikey | T02, T03 | CP-SAT optimizer | DONE |
 | T05 | Pushpit | T01 | REST + WebSocket + state (stub optimizer until T04 is merged) | DONE |
-| T06 | Kartikey | T04 | Naive vs greedy vs optimal on 100 random seeded scenarios | TODO |
+| T06 | Kartikey | T04 | Naive vs greedy vs optimal on 100 random seeded scenarios | IN_PROGRESS |
 | T07 | Pushpit | T04, T05 | Dedup, split, chaos: CT down, deterioration, road jam | TODO |
 | T08 | Attishay | T01 | Gemini text -> IntakeReport, with button fallback | TODO |
 | T09 | Attishay | T01 | Caller view + YES/NO confirmation | TODO |
@@ -49,7 +49,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** Every branch and boundary value (`RR=30` vs `31`, missing vitals, `PARAMEDIC` override) has a passing test.
 
 #### T04 — CP-SAT optimizer
-- **Owner:** Kartikey | **Depends:** T02, T03 | **Status:** IN_PROGRESS
+- **Owner:** Kartikey | **Depends:** T02, T03 | **Status:** DONE
 - **Goal:** Implement OR-Tools CP-SAT optimizer using `routing.py` haversine ETA + loading + drive + queue penalty, multi-trip ambulances, `ALS/BLS` rule, `PM-RAHAT` tie-breaker, `UNSTABLE` override, `UNKNOWN` penalty, and `>5 min` reroute threshold.
 - **Files:** `backend/app/core/routing.py`, `backend/app/core/optimizer.py`, `backend/tests/test_optimizer.py`
 - **Steps:** Implement haversine ETA helper; build CP-SAT model with configurable heuristics from env/config; add `MCI-104` test fixture.
@@ -63,7 +63,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** Full end-to-end flow works with mock intake, then with real `T04` optimizer; tests pass.
 
 #### T06 — Naive vs greedy vs optimal benchmark
-- **Owner:** Kartikey | **Depends:** T04 | **Status:** TODO
+- **Owner:** Kartikey | **Depends:** T04 | **Status:** IN_PROGRESS
 - **Goal:** Compare naive nearest, greedy, and CP-SAT optimal across 100 random seeded scenarios.
 - **Files:** `sim/run_comparison.py`, `sim/README.md`, `sim/report.md` (generated)
 - **Steps:** Implement deterministic seeded generator; compute objective score, unweighted average time, worst single-victim time, solver runtime, and stale/`UNKNOWN` hospital outcomes.
@@ -131,8 +131,8 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 
 | ID | Owner | Depends | Task | Done when | Status |
 |---|---|---|---|---|---|
-| T15 | Kartikey | T13 | 30–40 real Delhi hospitals: location and capabilities from public sources | Every entry has source URL and date; unknown stays unknown; live status labelled simulated | TODO |
-| T16 | Kartikey | T13 | OSRM road ETA with cache, haversine fallback, road-jam injection | Works with OSRM switched off | TODO |
+| T15 | Kartikey | T13 | 30–40 real Delhi hospitals: location and capabilities from public sources | Every entry has source URL and date; unknown stays unknown; live status labelled simulated | IN_PROGRESS |
+| T16 | Kartikey | T13 | OSRM road ETA with cache, haversine fallback, road-jam injection | Works with OSRM switched off | IN_PROGRESS |
 | T17 | Kartikey | T15, T16 | Stress test: 3 crashes, 50 victims, 15 ambulances, silent hospitals; solver time limit with greedy fallback | Report of runtime and quality, including failures | TODO |
 | T18 | Pushpit | T13 | Login and roles (dispatcher, crew, hospital), audit log, rate limit on public intake | Unauthorised actions rejected in tests | TODO |
 | T19 | Pushpit | T13 | Compact SMS fallback with a simulated gateway | Encode/decode tests; payload under 50 bytes | TODO |
