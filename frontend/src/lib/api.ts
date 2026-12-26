@@ -8,10 +8,12 @@ import type {
   AmbulanceStatusRequest,
   Assignment,
   Hospital,
+  HospitalHeartbeatRequest,
   HospitalRespondRequest,
   Incident,
   IncidentBundle,
   IntakeReport,
+  OverrideAuditResponse,
   TriageUpdateRequest,
   Victim,
 } from "./types";
@@ -64,6 +66,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  sendHospitalHeartbeat: (hospitalId: string, body: HospitalHeartbeatRequest) =>
+    apiFetch<{
+      hospital: Hospital;
+      override: Record<string, unknown>;
+    }>(`/hospitals/${encodeURIComponent(hospitalId)}/heartbeat`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getOverrideAudit: (hospitalId?: string) => {
+    const qs = hospitalId ? `?hospital_id=${encodeURIComponent(hospitalId)}` : "";
+    return apiFetch<OverrideAuditResponse>(`/audit/overrides${qs}`);
+  },
   updateVictimTriage: (victimId: string, body: TriageUpdateRequest) =>
     apiFetch<{
       victim: Victim;

@@ -64,3 +64,15 @@ Record every non-obvious trade-off, simplification, or human ER feedback change 
 - **Status:** Proposed (`T13` integration)
 - **Decision:** In addition to live `WS /live` updates on the Hospital Response Card (`T11`), consider triggering a zero-PII follow-up Telegram alert when paramedic START triage updates priority, `UNSTABLE` flag, or required capabilities during `T13` wiring.
 - **Why:** Keeps hospital ER staff notified in advance even if they are not watching the web dashboard.
+
+## ADR-011: Golden Hour 2.0 Judge-Critique Upgrades
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Address real-world legal, clinical, and Indian ground-reality gaps surfaced during adversarial review (keeping all Phase 1 contracts backwards-compatible):
+  1. **Shift Readiness Heartbeat + un-rejectable pre-alert:** Add `POST /hospitals/{id}/heartbeat` (`er_load`: `GREEN`/`AMBER`/`RED`, `ct_available`, `neuro_mode`: `IN_HOUSE`/`ON_CALL`/`UNAVAILABLE`, `shift_updated_at`). User-facing button labels change from `"NO BAY"` / care-denial wording to `"ER LOAD RED (Audited)"` — emergency stabilization cannot be refused. Enum value `NO_BAY` remains temporarily for backwards compatibility. Optional ACK never blocks dispatch.
+  2. **Immutable Override Audit Log (anti-dumping):** Add append-only `override_audit_log` SQLite table and `GET /audit/overrides` summarizing per-hospital surge/fault toggles (`who, when, action, note`) alongside zero-PII pre-alerts and `PM-RAHAT` flag.
+  3. **Carriageway-aware deduplication:** Implement `backend/app/core/dedup.py` checking GPS radius, time window, and conflicting highway `direction`/`carriageway` (`NORTHBOUND` vs `SOUTHBOUND`, `EASTBOUND` vs `WESTBOUND`, `SERVICE_LANE`) while keeping `max(victim_count)` (never summing).
+  4. **Two-Tier Stabilization Routing + `<5 min` Route Lock:** In `backend/app/core/optimizer.py`, `UNSTABLE` victims may route to a faster `trauma`-capable stabilization ER (with secondary transfer for definitive care) instead of bypassing a close ER solely for `ct`/`neuro` when full care is far/unavailable. Assignments `EN_ROUTE_HOSPITAL` with `eta_hospital_remaining_min < 5.0` are hospital-locked (`route_locked=True`) — warn ER/dispatcher instead of mid-transit re-routing.
+  5. **1-EMT Big-Button Mode:** Add 1-tap preset chips on `/crew` (pre-filled, editable) and collapse detailed START vitals inside an optional drawer so a solo EMT is never blocked by a long form.
+  6. **Telegram framed strictly as demo adapter:** Production hospital notification uses the shift-synced `/hospital` web kiosk (with audio chime toggle and future HIS/WhatsApp API).
+- **Why:** Fixes genuine clinical (`UNSTABLE` bypass, mid-transit reroute), legal (care-denial button wording), accountability (dumping audit), and UX (opposite-lane U-turn, solo EMT) gaps without breaking Phase 1 tests.

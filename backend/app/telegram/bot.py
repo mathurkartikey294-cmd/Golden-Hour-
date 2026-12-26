@@ -35,8 +35,8 @@ _ANON_LABEL_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _AADHAAR_OR_PHONE_RE = re.compile(r"\b\d{10,12}\b")
 
 _ACTION_LABELS: tuple[tuple[HospitalRespondAction, str], ...] = (
-    (HospitalRespondAction.ACCEPT, "ACCEPT"),
-    (HospitalRespondAction.NO_BAY, "NO BAY"),
+    (HospitalRespondAction.ACCEPT, "ACK PRE-ALERT"),
+    (HospitalRespondAction.NO_BAY, "ER LOAD RED"),
     (HospitalRespondAction.CT_DOWN, "CT DOWN"),
     (HospitalRespondAction.NO_NEURO, "NO NEURO"),
 )
@@ -107,7 +107,7 @@ def format_hospital_ping(
     unstable_flag = "YES (DIVERT advisory only)" if unstable else "NO"
 
     lines = [
-        f"[{data_mode}] Golden Hour Hospital Ping",
+        f"[{data_mode}] Golden Hour Incoming Trauma Pre-Alert",
         f"Incident: {incident_id}",
         f"Hospital: {hospital_id}",
         f"Victim Ref: {victim_label} (count: {victim_count}, zero PII)",
@@ -115,11 +115,38 @@ def format_hospital_ping(
         f"Unstable: {unstable_flag}",
         f"Required: {caps}",
         f"Est. Drive: {eta_min:.1f} min",
-        "Respond within 45s or status becomes UNKNOWN (call hospital).",
+        "Emergency stabilization mandatory (no reject button; fault taps are audited).",
+        "Optional ACK within 45s or status becomes UNKNOWN (call hospital).",
     ]
     message = "\n".join(lines)
     _assert_zero_pii(message)
     return message
+
+
+def format_incoming_pre_alert(
+    *,
+    incident_id: str,
+    hospital_id: str,
+    priority: Priority | str,
+    unstable: bool,
+    required_capabilities: Sequence[str],
+    eta_min: float,
+    victim_label: str = "anonymous",
+    victim_count: int = 1,
+    data_mode: str = "SIMULATED",
+) -> str:
+    """Zero-PII un-rejectable pre-alert (ADR-011 demo adapter; production uses ER kiosk)."""
+    return format_hospital_ping(
+        incident_id=incident_id,
+        hospital_id=hospital_id,
+        priority=priority,
+        unstable=unstable,
+        required_capabilities=required_capabilities,
+        eta_min=eta_min,
+        victim_label=victim_label,
+        victim_count=victim_count,
+        data_mode=data_mode,
+    )
 
 
 def encode_callback_data(
@@ -314,13 +341,23 @@ def build_telegram_application(
     watchdog: HospitalPingWatchdog,
     *,
     token: str | None = None,
+    authorized_chat_ids: dict[str, str] | None = None,
 ) -> Application:
-    """Build a `python-telegram-bot` v22 Application wired to `HospitalPingWatchdog`."""
+    """Build a `python-telegram-bot` v22 Application wired to `HospitalPingWatchdog`.
+
+    Note (ADR-011): Demo adapter only. Production uses the shift-synced `/hospital`
+    web kiosk with audio alarm and HIS/WhatsApp API integration.
+    """
     bot_token = token if token is not None else os.getenv("TELEGRAM_BOT_TOKEN", "")
     if not bot_token.strip() or bot_token.strip() == _PLACEHOLDER_TOKEN:
         raise ValueError(
             "TELEGRAM_BOT_TOKEN must be set to a real bot token in .env (test chats only)."
         )
+    allowed_map = (
+        {str(k): str(v) for k, v in authorized_chat_ids.items()}
+        if authorized_chat_ids is not None
+        else load_hospital_chat_ids()
+    )
 
     async def _on_callback(update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -328,9 +365,26 @@ def build_telegram_application(
             return
         await query.answer()
         try:
-            action, hospital_id, incident_id, _ = await watchdog.handle_callback_data(query.data)
+            action, hospital_id, incident_id = parse_callback_data(query.data)
+            expected_chat = allowed_map.get(hospital_id)
+            actual_chat = (
+                str(query.message.chat_id)
+                if query.message is not None and getattr(query.message, "chat_id", None) is not None
+                else None
+            )
+            if expected_chat is not None and actual_chat != expected_chat:
+                await query.edit_message_text(
+                    text="[SIMULATED] Unauthorized chat ignored (audited)."
+                )
+                return
+            await watchdog.handle_response(
+                hospital_id,
+                incident_id,
+                action,
+                note=f"telegram_chat:{actual_chat or 'unknown'}",
+            )
             await query.edit_message_text(
-                text=f"[SIMULATED] Recorded {action.value} for {hospital_id} ({incident_id})."
+                text=f"[SIMULATED] Recorded {action.value} for {hospital_id} ({incident_id}, audited)."
             )
         except ValueError:
             await query.edit_message_text(text="[SIMULATED] Invalid action payload ignored.")

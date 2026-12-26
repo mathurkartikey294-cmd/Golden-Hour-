@@ -30,13 +30,16 @@ from contracts.schemas import (
     AmbulanceType,
     Assignment,
     AssignmentStatus,
+    ERLoad,
     Hospital,
+    HospitalHeartbeatRequest,
     HospitalRespondAction,
     HospitalStatus,
     Incident,
     IncidentStatus,
     IntakeReport,
     LiveEvent,
+    NeuroMode,
     Priority,
     TriageSource,
     TriageUpdateRequest,
@@ -101,6 +104,8 @@ class RuntimeConfig:
     hospital_timeout_sec: int = 45
     unknown_hospital_penalty_min: float = 25.0
     als_max_extra_wait_min: float = 8.0
+    route_lock_min: float = 5.0
+    stabilize_transfer_penalty_min: float = 4.0
 
     @classmethod
     def from_env(cls) -> RuntimeConfig:
@@ -113,6 +118,8 @@ class RuntimeConfig:
             hospital_timeout_sec=_env_int("HOSPITAL_TIMEOUT_SEC", 45),
             unknown_hospital_penalty_min=_env_float("UNKNOWN_HOSPITAL_PENALTY_MIN", 25.0),
             als_max_extra_wait_min=_env_float("ALS_MAX_EXTRA_WAIT_MIN", 8.0),
+            route_lock_min=_env_float("ROUTE_LOCK_MIN", 5.0),
+            stabilize_transfer_penalty_min=_env_float("STABILIZE_TRANSFER_PENALTY_MIN", 4.0),
         )
 
 
@@ -132,6 +139,10 @@ class HospitalOverride:
     last_incident_id: str | None = None
     last_note: str | None = None
     updated_at: str | None = None
+    er_load: str | None = None
+    neuro_mode: str | None = None
+    free_resus_bays_override: int | None = None
+    shift_updated_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -147,6 +158,10 @@ class HospitalOverride:
             "last_incident_id": self.last_incident_id,
             "last_note": self.last_note,
             "updated_at": self.updated_at,
+            "er_load": self.er_load,
+            "neuro_mode": self.neuro_mode,
+            "free_resus_bays_override": self.free_resus_bays_override,
+            "shift_updated_at": self.shift_updated_at,
         }
 
 
@@ -599,7 +614,21 @@ class StateStore:
                     unknown_at TEXT,
                     last_incident_id TEXT,
                     last_note TEXT,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    er_load TEXT,
+                    neuro_mode TEXT,
+                    free_resus_bays_override INTEGER,
+                    shift_updated_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS override_audit_log (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    hospital_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    incident_id TEXT,
+                    actor_id TEXT,
+                    note TEXT,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS ambulances (
                     id TEXT PRIMARY KEY,
@@ -620,6 +649,22 @@ class StateStore:
                 """
             )
             self._conn.commit()
+            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
+            existing_cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
+            }
+            for col_name, col_type in (
+                ("er_load", "TEXT"),
+                ("neuro_mode", "TEXT"),
+                ("free_resus_bays_override", "INTEGER"),
+                ("shift_updated_at", "TEXT"),
+            ):
+                if col_name not in existing_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
+                    )
+            self._conn.commit()
 
     def _seed_ambulances_table(self) -> None:
         now_iso = utc_now().isoformat()
@@ -633,6 +678,22 @@ class StateStore:
                     (amb.id, amb.model_dump_json(), now_iso),
                 )
             self._conn.commit()
+            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
+            existing_cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
+            }
+            for col_name, col_type in (
+                ("er_load", "TEXT"),
+                ("neuro_mode", "TEXT"),
+                ("free_resus_bays_override", "INTEGER"),
+                ("shift_updated_at", "TEXT"),
+            ):
+                if col_name not in existing_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
+                    )
+            self._conn.commit()
 
     # --- Event Log ---
 
@@ -643,6 +704,22 @@ class StateStore:
                 (event.model_dump_json(), event.timestamp.isoformat()),
             )
             self._conn.commit()
+            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
+            existing_cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
+            }
+            for col_name, col_type in (
+                ("er_load", "TEXT"),
+                ("neuro_mode", "TEXT"),
+                ("free_resus_bays_override", "INTEGER"),
+                ("shift_updated_at", "TEXT"),
+            ):
+                if col_name not in existing_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
+                    )
+            self._conn.commit()
 
     def list_events(self, incident_id: str | None = None) -> list[LiveEvent]:
         with self._lock:
@@ -652,9 +729,82 @@ class StateStore:
             return [e for e in events if e.incident_id == incident_id]
         return events
 
+    def record_override_audit(
+        self,
+        *,
+        hospital_id: str,
+        action: str,
+        incident_id: str | None = None,
+        actor_id: str | None = None,
+        note: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        """Append an immutable entry to `override_audit_log` (anti-dumping accountability)."""
+        now_iso = utc_now().isoformat()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO override_audit_log (
+                    hospital_id, action, incident_id, actor_id, note, payload_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    hospital_id,
+                    action,
+                    incident_id,
+                    actor_id,
+                    note,
+                    json.dumps(payload or {}),
+                    now_iso,
+                ),
+            )
+            self._conn.commit()
+
+    def list_override_audit(self, hospital_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if hospital_id is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM override_audit_log WHERE hospital_id = ? ORDER BY seq DESC",
+                    (hospital_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM override_audit_log ORDER BY seq DESC"
+                ).fetchall()
+        return [
+            {
+                "seq": row["seq"],
+                "hospital_id": row["hospital_id"],
+                "action": row["action"],
+                "incident_id": row["incident_id"],
+                "actor_id": row["actor_id"],
+                "note": row["note"],
+                "payload": json.loads(row["payload_json"]),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+    def get_override_summary(self) -> dict[str, dict[str, int]]:
+        """Return per-hospital counts of logged surge/fault/heartbeat actions."""
+        summary: dict[str, dict[str, int]] = {}
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT hospital_id, action, COUNT(*) AS cnt
+                FROM override_audit_log
+                GROUP BY hospital_id, action
+                """
+            ).fetchall()
+        for row in rows:
+            hid = row["hospital_id"]
+            summary.setdefault(hid, {})[row["action"]] = int(row["cnt"])
+        return summary
+
     # --- Hospitals & Temporary Overrides (ADR-006 Option b) ---
 
     def _row_to_override(self, row: sqlite3.Row) -> HospitalOverride:
+        keys = set(row.keys())
         return HospitalOverride(
             hospital_id=row["hospital_id"],
             no_bay=bool(row["no_bay"]),
@@ -668,6 +818,12 @@ class StateStore:
             last_incident_id=row["last_incident_id"],
             last_note=row["last_note"],
             updated_at=row["updated_at"],
+            er_load=row["er_load"] if "er_load" in keys else None,
+            neuro_mode=row["neuro_mode"] if "neuro_mode" in keys else None,
+            free_resus_bays_override=(
+                row["free_resus_bays_override"] if "free_resus_bays_override" in keys else None
+            ),
+            shift_updated_at=row["shift_updated_at"] if "shift_updated_at" in keys else None,
         )
 
     def get_hospital_override(self, hospital_id: str) -> HospitalOverride:
@@ -695,6 +851,10 @@ class StateStore:
             last_incident_id=ov.last_incident_id,
             last_note=ov.last_note,
             updated_at=now_iso,
+            er_load=ov.er_load,
+            neuro_mode=ov.neuro_mode,
+            free_resus_bays_override=ov.free_resus_bays_override,
+            shift_updated_at=ov.shift_updated_at,
         )
         with self._lock:
             self._conn.execute(
@@ -702,8 +862,9 @@ class StateStore:
                 INSERT INTO hospital_overrides (
                     hospital_id, no_bay, no_bay_at, ct_down, ct_down_at,
                     no_neuro, no_neuro_at, unknown, unknown_at,
-                    last_incident_id, last_note, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    last_incident_id, last_note, updated_at,
+                    er_load, neuro_mode, free_resus_bays_override, shift_updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(hospital_id) DO UPDATE SET
                     no_bay=excluded.no_bay,
                     no_bay_at=excluded.no_bay_at,
@@ -715,7 +876,11 @@ class StateStore:
                     unknown_at=excluded.unknown_at,
                     last_incident_id=excluded.last_incident_id,
                     last_note=excluded.last_note,
-                    updated_at=excluded.updated_at
+                    updated_at=excluded.updated_at,
+                    er_load=excluded.er_load,
+                    neuro_mode=excluded.neuro_mode,
+                    free_resus_bays_override=excluded.free_resus_bays_override,
+                    shift_updated_at=excluded.shift_updated_at
                 """,
                 (
                     saved.hospital_id,
@@ -730,8 +895,28 @@ class StateStore:
                     saved.last_incident_id,
                     saved.last_note,
                     saved.updated_at,
+                    saved.er_load,
+                    saved.neuro_mode,
+                    saved.free_resus_bays_override,
+                    saved.shift_updated_at,
                 ),
             )
+            self._conn.commit()
+            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
+            existing_cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
+            }
+            for col_name, col_type in (
+                ("er_load", "TEXT"),
+                ("neuro_mode", "TEXT"),
+                ("free_resus_bays_override", "INTEGER"),
+                ("shift_updated_at", "TEXT"),
+            ):
+                if col_name not in existing_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
+                    )
             self._conn.commit()
         return saved
 
@@ -742,6 +927,8 @@ class StateStore:
         status = seed.status
         updated_at = seed.updated_at
 
+        if ov.free_resus_bays_override is not None:
+            free_bays = ov.free_resus_bays_override
         if ov.no_bay:
             free_bays = 0
             status = HospitalStatus.DIVERT
@@ -753,6 +940,18 @@ class StateStore:
             caps = [c for c in caps if c != "neuro"]
         if ov.updated_at:
             updated_at = datetime.fromisoformat(ov.updated_at)
+
+        er_load = ERLoad(ov.er_load) if ov.er_load else (
+            ERLoad.RED if ov.no_bay else ERLoad.GREEN
+        )
+        neuro_mode = (
+            NeuroMode(ov.neuro_mode)
+            if ov.neuro_mode
+            else (NeuroMode.IN_HOUSE if "neuro" in caps else NeuroMode.UNAVAILABLE)
+        )
+        shift_updated_at = (
+            datetime.fromisoformat(ov.shift_updated_at) if ov.shift_updated_at else None
+        )
 
         return Hospital(
             id=seed.id,
@@ -768,6 +967,9 @@ class StateStore:
             simulated=seed.simulated,
             source_url=seed.source_url,
             source_date=seed.source_date,
+            er_load=er_load,
+            neuro_mode=neuro_mode,
+            shift_updated_at=shift_updated_at,
         )
 
     def list_hospitals(self) -> list[Hospital]:
@@ -790,11 +992,12 @@ class StateStore:
         action: HospitalRespondAction,
         incident_id: str,
         note: str | None = None,
+        actor_id: str | None = None,
     ) -> tuple[Hospital, HospitalOverride]:
         """Apply temporary override per ADR-006 Option (b). Never mutates seed JSON.
 
         - `ACCEPT`: clears ONLY `no_bay` and `unknown`; preserves `ct_down` and `no_neuro`.
-        - `NO_BAY`: sets `no_bay=True` (`free_resus_bays=0`, `status=DIVERT`).
+        - `NO_BAY`: sets `no_bay=True` (`free_resus_bays=0`, `status=DIVERT`, `er_load=RED`).
         - `CT_DOWN`: sets `ct_down=True` (`ct_available=False`).
         - `NO_NEURO`: sets `no_neuro=True` (removes `neuro` from effective capabilities).
         """
@@ -809,20 +1012,25 @@ class StateStore:
             ct_down, ct_down_at = cur.ct_down, cur.ct_down_at
             no_neuro, no_neuro_at = cur.no_neuro, cur.no_neuro_at
             unknown, unknown_at = cur.unknown, cur.unknown_at
+            er_load = cur.er_load
+            neuro_mode = cur.neuro_mode
 
             if action == HospitalRespondAction.ACCEPT:
                 # ADR-006 Option (b): clear only NO_BAY and UNKNOWN; keep CT_DOWN/NO_NEURO.
                 no_bay, no_bay_at = False, None
                 unknown, unknown_at = False, None
+                er_load = ERLoad.GREEN.value
             elif action == HospitalRespondAction.NO_BAY:
                 no_bay, no_bay_at = True, now_iso
                 unknown, unknown_at = False, None
+                er_load = ERLoad.RED.value
             elif action == HospitalRespondAction.CT_DOWN:
                 ct_down, ct_down_at = True, now_iso
                 unknown, unknown_at = False, None
             elif action == HospitalRespondAction.NO_NEURO:
                 no_neuro, no_neuro_at = True, now_iso
                 unknown, unknown_at = False, None
+                neuro_mode = NeuroMode.UNAVAILABLE.value
 
             ov = self._save_override(
                 HospitalOverride(
@@ -837,7 +1045,73 @@ class StateStore:
                     unknown_at=unknown_at,
                     last_incident_id=incident_id,
                     last_note=note,
+                    er_load=er_load,
+                    neuro_mode=neuro_mode,
+                    free_resus_bays_override=cur.free_resus_bays_override,
+                    shift_updated_at=cur.shift_updated_at,
                 )
+            )
+            self.record_override_audit(
+                hospital_id=hospital_id,
+                action=action.value,
+                incident_id=incident_id,
+                actor_id=actor_id,
+                note=note,
+                payload={"override": ov.to_dict()},
+            )
+            return self._apply_override(seed, ov), ov
+
+    def apply_shift_heartbeat(
+        self,
+        hospital_id: str,
+        req: HospitalHeartbeatRequest,
+    ) -> tuple[Hospital, HospitalOverride]:
+        """Record a 6-8 hr Shift Readiness Heartbeat (ADR-011) and append audit log."""
+        seed = self._seed_hospitals.get(hospital_id)
+        if seed is None:
+            raise KeyError(f"Hospital '{hospital_id}' not found.")
+
+        now_iso = utc_now().isoformat()
+        with self._lock:
+            cur = self.get_hospital_override(hospital_id)
+            no_bay = req.er_load == ERLoad.RED
+            ct_down = not req.ct_available
+            no_neuro = req.neuro_mode == NeuroMode.UNAVAILABLE
+            ov = self._save_override(
+                HospitalOverride(
+                    hospital_id=hospital_id,
+                    no_bay=no_bay,
+                    no_bay_at=now_iso if no_bay else None,
+                    ct_down=ct_down,
+                    ct_down_at=now_iso if ct_down else None,
+                    no_neuro=no_neuro,
+                    no_neuro_at=now_iso if no_neuro else None,
+                    unknown=False,
+                    unknown_at=None,
+                    last_incident_id=cur.last_incident_id,
+                    last_note=req.note or "shift_heartbeat",
+                    er_load=req.er_load.value,
+                    neuro_mode=req.neuro_mode.value,
+                    free_resus_bays_override=(
+                        req.free_resus_bays
+                        if req.free_resus_bays is not None
+                        else cur.free_resus_bays_override
+                    ),
+                    shift_updated_at=now_iso,
+                )
+            )
+            self.record_override_audit(
+                hospital_id=hospital_id,
+                action="SHIFT_HEARTBEAT",
+                incident_id=None,
+                actor_id=req.actor_id,
+                note=req.note or "shift_heartbeat",
+                payload={
+                    "er_load": req.er_load.value,
+                    "ct_available": req.ct_available,
+                    "neuro_mode": req.neuro_mode.value,
+                    "free_resus_bays": req.free_resus_bays,
+                },
             )
             return self._apply_override(seed, ov), ov
 
@@ -868,7 +1142,19 @@ class StateStore:
                     unknown_at=now_iso,
                     last_incident_id=incident_id,
                     last_note=note,
+                    er_load=cur.er_load,
+                    neuro_mode=cur.neuro_mode,
+                    free_resus_bays_override=cur.free_resus_bays_override,
+                    shift_updated_at=cur.shift_updated_at,
                 )
+            )
+            self.record_override_audit(
+                hospital_id=hospital_id,
+                action="UNKNOWN",
+                incident_id=incident_id,
+                actor_id="watchdog",
+                note=note,
+                payload={"unknown": True},
             )
             return self._apply_override(seed, ov), ov
 
@@ -974,11 +1260,43 @@ class StateStore:
                     raise RuntimeError(
                         f"Assignment for victim '{current_assignment.victim_id}' is ARRIVED and cannot revert."
                     )
-                updated_assignment = current_assignment.model_copy(update={"status": req.status})
+                eta_rem = (
+                    req.eta_hospital_remaining_min
+                    if req.eta_hospital_remaining_min is not None
+                    else current_assignment.eta_hospital_remaining_min
+                )
+                route_locked = req.status == AssignmentStatus.ARRIVED or (
+                    req.status == AssignmentStatus.EN_ROUTE_HOSPITAL
+                    and eta_rem is not None
+                    and eta_rem < self.config.route_lock_min
+                )
+                updated_assignment = current_assignment.model_copy(
+                    update={
+                        "status": req.status,
+                        "eta_hospital_remaining_min": eta_rem,
+                        "route_locked": route_locked,
+                    }
+                )
                 self._conn.execute(
                     "UPDATE assignments SET payload_json = ?, updated_at = ? WHERE victim_id = ?",
                     (updated_assignment.model_dump_json(), now_iso, updated_assignment.victim_id),
                 )
+            self._conn.commit()
+            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
+            existing_cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
+            }
+            for col_name, col_type in (
+                ("er_load", "TEXT"),
+                ("neuro_mode", "TEXT"),
+                ("free_resus_bays_override", "INTEGER"),
+                ("shift_updated_at", "TEXT"),
+            ):
+                if col_name not in existing_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
+                    )
             self._conn.commit()
             return updated_amb, updated_assignment
 
@@ -1025,6 +1343,7 @@ class StateStore:
             report_count=1,
             count_conflict=False,
             parent_incident_id=None,
+            direction=report.direction,
         )
         now_iso = utc_now().isoformat()
         with self._lock:
@@ -1037,6 +1356,22 @@ class StateStore:
                     "INSERT INTO victims (id, incident_id, payload_json, updated_at) VALUES (?, ?, ?, ?)",
                     (victim.id, incident.id, victim.model_dump_json(), now_iso),
                 )
+            self._conn.commit()
+            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
+            existing_cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
+            }
+            for col_name, col_type in (
+                ("er_load", "TEXT"),
+                ("neuro_mode", "TEXT"),
+                ("free_resus_bays_override", "INTEGER"),
+                ("shift_updated_at", "TEXT"),
+            ):
+                if col_name not in existing_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
+                    )
             self._conn.commit()
         return incident
 
@@ -1077,6 +1412,22 @@ class StateStore:
                     """,
                     (a.victim_id, incident_id, a.model_dump_json(), now_iso),
                 )
+            self._conn.commit()
+            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
+            existing_cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
+            }
+            for col_name, col_type in (
+                ("er_load", "TEXT"),
+                ("neuro_mode", "TEXT"),
+                ("free_resus_bays_override", "INTEGER"),
+                ("shift_updated_at", "TEXT"),
+            ):
+                if col_name not in existing_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
+                    )
             self._conn.commit()
 
     def update_victim_triage(
@@ -1144,6 +1495,22 @@ class StateStore:
                 "UPDATE incidents SET payload_json = ?, updated_at = ? WHERE id = ?",
                 (updated_incident.model_dump_json(), now_iso, incident_id),
             )
+            self._conn.commit()
+            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
+            existing_cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
+            }
+            for col_name, col_type in (
+                ("er_load", "TEXT"),
+                ("neuro_mode", "TEXT"),
+                ("free_resus_bays_override", "INTEGER"),
+                ("shift_updated_at", "TEXT"),
+            ):
+                if col_name not in existing_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
+                    )
             self._conn.commit()
             return updated, updated_incident
 

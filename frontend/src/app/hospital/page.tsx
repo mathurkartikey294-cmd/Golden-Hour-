@@ -5,9 +5,11 @@ import { api, WS_URL } from "@/lib/api";
 import { MOCK_ASSIGNMENTS, MOCK_HOSPITALS, MOCK_INCIDENT } from "@/lib/mocks";
 import type {
   Assignment,
+  ERLoad,
   Hospital,
   HospitalRespondAction,
   Incident,
+  NeuroMode,
 } from "@/lib/types";
 
 const ACTIONS: {
@@ -18,29 +20,48 @@ const ACTIONS: {
 }[] = [
   {
     action: "ACCEPT",
-    label: "ACCEPT",
-    desc: "Clears NO_BAY & UNKNOWN only (keeps CT_DOWN / NO_NEURO per ADR-006b)",
+    label: "ACK PRE-ALERT",
+    desc: "Confirms bay prep; clears ER LOAD RED & UNKNOWN (keeps CT/Neuro faults per ADR-006b)",
     btnClass: "btn btn-green",
   },
   {
     action: "NO_BAY",
-    label: "NO BAY (DIVERT)",
-    desc: "Advisory only for UNSTABLE victims",
+    label: "ER LOAD RED (Audited)",
+    desc: "Surge alert logged for 112 audit — never refuses UNSTABLE stabilization",
     btnClass: "btn btn-amber",
   },
   {
     action: "CT_DOWN",
-    label: "CT DOWN",
-    desc: "Affects only victims needing CT",
+    label: "CT DOWN (Audited)",
+    desc: "Logged fault; affects only stable victims needing CT",
     btnClass: "btn btn-red",
   },
   {
     action: "NO_NEURO",
-    label: "NO NEURO",
-    desc: "Affects only victims needing neuro",
+    label: "NO NEURO (Audited)",
+    desc: "Logged fault; affects only stable victims needing neuro",
     btnClass: "btn btn-red",
   },
 ];
+
+function playAlertChime() {
+  try {
+    const AudioCtx = window.AudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = 880;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.18);
+  } catch {
+    // Ignore autoplay restriction silently.
+  }
+}
 
 export default function HospitalPage() {
   const [hospitals, setHospitals] = useState<Hospital[]>(MOCK_HOSPITALS);
@@ -51,8 +72,14 @@ export default function HospitalPage() {
   const [mode, setMode] = useState<"mock" | "live">("mock");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [audioEnabled, setAudioEnabled] = useState(false);
+  const [hbErLoad, setHbErLoad] = useState<ERLoad>("GREEN");
+  const [hbCtAvailable, setHbCtAvailable] = useState(true);
+  const [hbNeuroMode, setHbNeuroMode] = useState<NeuroMode>("IN_HOUSE");
 
   const selectedIncidentIdRef = useRef<string>(MOCK_INCIDENT.id);
+  const audioEnabledRef = useRef(false);
+  audioEnabledRef.current = audioEnabled;
 
   const loadData = useCallback(async () => {
     try {
@@ -85,6 +112,9 @@ export default function HospitalPage() {
     try {
       ws = new WebSocket(WS_URL);
       ws.onmessage = () => {
+        if (audioEnabledRef.current) {
+          playAlertChime();
+        }
         void loadData();
       };
     } catch {
@@ -98,6 +128,53 @@ export default function HospitalPage() {
   const hospital = hospitals.find((h) => h.id === selectedId) ?? hospitals[0];
   const inbound = assignments.filter((a) => a.hospital_id === hospital?.id);
   const victimById = new Map(incident.victims.map((v) => [v.id, v]));
+
+  const handleSaveHeartbeat = async () => {
+    if (!hospital) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await api.sendHospitalHeartbeat(hospital.id, {
+        er_load: hbErLoad,
+        ct_available: hbCtAvailable,
+        neuro_mode: hbNeuroMode,
+        actor_id: "shift_desk",
+        note: "shift_readiness_heartbeat",
+      });
+      setHospitals((prev) =>
+        prev.map((h) => (h.id === res.hospital.id ? res.hospital : h)),
+      );
+      setStatusMsg(
+        `Shift Heartbeat saved (audited) for ${hospital.id}: ER=${hbErLoad}, CT=${hbCtAvailable ? "ON" : "OFF"}, Neuro=${hbNeuroMode}.`,
+      );
+      setMode("live");
+    } catch {
+      setHospitals((prev) =>
+        prev.map((h) =>
+          h.id !== hospital.id
+            ? h
+            : {
+                ...h,
+                er_load: hbErLoad,
+                ct_available: hbCtAvailable,
+                neuro_mode: hbNeuroMode,
+                status: hbErLoad === "RED" ? "DIVERT" : "ACCEPT",
+                capabilities:
+                  hbNeuroMode === "UNAVAILABLE"
+                    ? h.capabilities.filter((c) => c !== "neuro")
+                    : h.capabilities.includes("neuro")
+                      ? h.capabilities
+                      : [...h.capabilities, "neuro"],
+                shift_updated_at: new Date().toISOString(),
+              },
+        ),
+      );
+      setStatusMsg(`MOCK MODE: shift heartbeat previewed on ${hospital.id}.`);
+      setMode("mock");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleAction = async (action: HospitalRespondAction) => {
     if (!hospital) return;
@@ -162,9 +239,24 @@ export default function HospitalPage() {
             Zero-PII inbound alerts · 1-tap temporary override (seed registry untouched).
           </p>
         </div>
-        <span className={`badge ${mode === "live" ? "badge-green" : "badge-amber"}`}>
-          {mode === "live" ? "LIVE API" : "MOCK DATA"}
-        </span>
+        <div className="row">
+          <button
+            type="button"
+            className={`btn btn-chip ${audioEnabled ? "active" : ""}`}
+            onClick={() => setAudioEnabled((prev) => !prev)}
+          >
+            {audioEnabled ? "Chime ON" : "Enable Chime"}
+          </button>
+          <span className={`badge ${mode === "live" ? "badge-green" : "badge-amber"}`}>
+            {mode === "live" ? "LIVE API" : "MOCK DATA"}
+          </span>
+        </div>
+      </div>
+
+      <div className="alert alert-info">
+        <strong>Production ER Kiosk (ADR-011):</strong> Emergency stabilization cannot be
+        refused — pre-alerts are un-rejectable and every surge/fault tap is logged for 112
+        audit. Telegram is an optional demo adapter only.
       </div>
 
       <div className="card stack">
@@ -229,13 +321,89 @@ export default function HospitalPage() {
           <span className={`badge ${hospital.ct_available ? "badge-green" : "badge-red"}`}>
             CT: {hospital.ct_available ? "UP" : "DOWN"}
           </span>
+          <span
+            className={`badge ${
+              (hospital.er_load ?? "GREEN") === "GREEN"
+                ? "badge-green"
+                : hospital.er_load === "AMBER"
+                  ? "badge-amber"
+                  : "badge-red"
+            }`}
+          >
+            ER LOAD: {hospital.er_load ?? "GREEN"}
+          </span>
+          {hospital.neuro_mode && (
+            <span className="badge badge-slate">Neuro: {hospital.neuro_mode}</span>
+          )}
           {hospital.designated && <span className="badge badge-blue">PM-RAHAT</span>}
         </div>
         <div className="muted">Capabilities: {hospital.capabilities.join(", ")}</div>
       </div>
 
       <div className="card stack">
-        <h2 style={{ margin: 0, fontSize: "16px" }}>1-Tap Status Override</h2>
+        <h2 style={{ margin: 0, fontSize: "16px" }}>
+          Shift Readiness Heartbeat (6–8 hr Update)
+        </h2>
+        <div className="grid-3">
+          <div>
+            <label htmlFor="hb-er-load" className="label">
+              ER Load
+            </label>
+            <select
+              id="hb-er-load"
+              className="select"
+              value={hbErLoad}
+              onChange={(e) => setHbErLoad(e.target.value as ERLoad)}
+            >
+              <option value="GREEN">GREEN (Ready)</option>
+              <option value="AMBER">AMBER (Busy)</option>
+              <option value="RED">RED (Surge — audited)</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="hb-ct" className="label">
+              CT Scanner
+            </label>
+            <select
+              id="hb-ct"
+              className="select"
+              value={hbCtAvailable ? "ON" : "OFF"}
+              onChange={(e) => setHbCtAvailable(e.target.value === "ON")}
+            >
+              <option value="ON">ON</option>
+              <option value="OFF">OFF</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="hb-neuro" className="label">
+              Neuro Coverage
+            </label>
+            <select
+              id="hb-neuro"
+              className="select"
+              value={hbNeuroMode}
+              onChange={(e) => setHbNeuroMode(e.target.value as NeuroMode)}
+            >
+              <option value="IN_HOUSE">IN_HOUSE</option>
+              <option value="ON_CALL">ON_CALL</option>
+              <option value="UNAVAILABLE">UNAVAILABLE</option>
+            </select>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={busy}
+          onClick={() => void handleSaveHeartbeat()}
+        >
+          Save Shift Heartbeat (Audited)
+        </button>
+      </div>
+
+      <div className="card stack">
+        <h2 style={{ margin: 0, fontSize: "16px" }}>
+          Audited Fault / Pre-Alert Actions (No Reject Button)
+        </h2>
         <div className="grid-2">
           {ACTIONS.map((item) => (
             <button
@@ -299,6 +467,7 @@ export default function HospitalPage() {
                 <div className="muted" style={{ marginTop: "6px" }}>
                   ETA total: <strong>{a.total_min.toFixed(1)} min</strong> (drive{" "}
                   {a.drive_min}m, queue {a.queue_min}m) · Status: {a.status}
+                  {a.route_locked ? " · ROUTE LOCKED (<5m)" : ""}
                 </div>
                 {victim?.required_capabilities.length ? (
                   <div className="muted">

@@ -382,3 +382,38 @@ def test_not_found_errors(tmp_path: Path) -> None:
             client.post("/ambulances/NOPE/status", json={"status": "AT_SCENE"}).status_code == 404
         )
     store.close()
+
+
+def test_shift_heartbeat_and_override_audit_endpoints(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+    app = create_app(state_store=store)
+    with TestClient(app) as client:
+        created = client.post("/intake", json=_sample_intake()).json()
+        inc_id = created["incident"]["id"]
+
+        hb = client.post(
+            "/hospitals/SIM-H01/heartbeat",
+            json={
+                "er_load": "AMBER",
+                "ct_available": True,
+                "neuro_mode": "ON_CALL",
+                "actor_id": "er_lead",
+            },
+        )
+        assert hb.status_code == 200
+        assert hb.json()["hospital"]["er_load"] == "AMBER"
+        assert hb.json()["hospital"]["neuro_mode"] == "ON_CALL"
+
+        r_red = client.post(
+            "/hospitals/SIM-H01/respond",
+            json={"action": "NO_BAY", "incident_id": inc_id, "actor_id": "desk_1"},
+        )
+        assert r_red.status_code == 200
+
+        audit = client.get("/audit/overrides?hospital_id=SIM-H01")
+        assert audit.status_code == 200
+        body = audit.json()
+        assert body["summary_by_hospital"]["SIM-H01"]["SHIFT_HEARTBEAT"] == 1
+        assert body["summary_by_hospital"]["SIM-H01"]["NO_BAY"] == 1
+        assert len(body["entries"]) == 2
+    store.close()
