@@ -50,3 +50,18 @@ Record every non-obvious trade-off, simplification, or human ER feedback change 
 - **Date:** 2026-12-26
 - **Status:** Accepted
 - **Decision:** No Aadhaar, patient names, or permanent medical records; Telegram pings contain zero patient identity.
+
+## ADR-009: Planned Phase 2 ML stack (`T22` Whisper + `T24` fine-tuned YOLO)
+- **Date:** 2026-12-26
+- **Status:** Proposed (Phase 2 — start only after `T13` passes)
+- **Decision:**
+  - **`T22` (Hinglish voice intake):** Use Whisper (`faster-whisper`) for offline Hinglish/Hindi voice-to-text, with text/button fallback (`T09`) always available (optional Gemini audio fallback when online). Handle both Devanagari and Roman Hinglish outputs.
+  - **`T24` (Photo hazard check):** Fine-tune a pre-trained YOLO model on free Colab/Kaggle T4 GPU for `fire`, `smoke`, and `rollover` using licensed/own images only (no real victim faces/number plates). Keep `trapped` hint secondary (dispatcher confirmation required; optional Gemini Vision hint). Non-diagnostic only; delete media immediately after use.
+  - **Optional ML extension:** Crash-hotspot / ambulance pre-positioning predictor using public MoRTH / `data.gov.in` data (or clearly labelled synthetic data) — never black-box ML for triage or final hospital assignment (ADR-001 stands).
+- **Why:** Applies ML strictly to uncertain perception/forecasting tasks while keeping life-safety decisions rule-based and auditable.
+
+## ADR-010: Auto Telegram re-ping on paramedic triage update (`T13` note)
+- **Date:** 2026-12-26
+- **Status:** Proposed (`T13` integration)
+- **Decision:** In addition to live `WS /live` updates on the Hospital Response Card (`T11`), consider triggering a zero-PII follow-up Telegram alert when paramedic START triage updates priority, `UNSTABLE` flag, or required capabilities during `T13` wiring.
+- **Why:** Keeps hospital ER staff notified in advance even if they are not watching the web dashboard.
