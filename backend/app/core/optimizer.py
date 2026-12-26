@@ -684,7 +684,7 @@ def _assemble_assignments(
         if victim.id in chosen
     ]
     results_by_victim: dict[str, Assignment] = {
-        vid: assignment.model_copy(update={"route_locked": True}, deep=True)
+        vid: assignment.model_copy(deep=True)
         for vid, assignment in data.arrived_by_victim.items()
     }
     for victim in data.pending_victims:
