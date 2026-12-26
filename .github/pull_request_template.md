@@ -1,7 +1,8 @@
 ## Task
 - Task ID: `TXX`
 - Author: `Kartikey` | `Pushpit` | `Attishay`
-- Reviewer (Kartikey reviews Pushpit & Attishay; Pushpit or Attishay reviews Kartikey): `@`
+- Reviewer (Kartikey reviews & merges Pushpit & Attishay PRs; Pushpit or Attishay reviews Kartikey PRs): `@`
+- Merge rule: **Pushpit and Attishay must NOT self-merge** — leave open for Kartikey to review and merge.
 
 ## Summary
 - What changed:

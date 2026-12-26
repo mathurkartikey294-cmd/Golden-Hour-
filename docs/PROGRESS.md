@@ -21,3 +21,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
 - **Changed:** Updated PR review policy across `AGENTS.md`, `README.md`, `docs/TASKS.md`, and `.github/pull_request_template.md` so Kartikey reviews Pushpit's and Attishay's PRs (and Pushpit or Attishay reviews Kartikey's own PRs).
 - **Left:** `T01` freeze and collaborator invites.
 - **Problems:** None.
+
+### 2026-12-26 — Merge gate policy (Kartikey)
+- **Changed:** Updated `AGENTS.md`, `README.md`, `docs/TASKS.md`, and `.github/pull_request_template.md` so Pushpit and Attishay do not self-merge PRs; Kartikey reviews and merges them into `main`.
+- **Left:** Enable GitHub branch protection / ruleset on `main` to enforce server-side.
+- **Problems:** None.
