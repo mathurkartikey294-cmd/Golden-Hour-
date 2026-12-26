@@ -678,22 +678,7 @@ class StateStore:
                     (amb.id, amb.model_dump_json(), now_iso),
                 )
             self._conn.commit()
-            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
-            existing_cols = {
-                row["name"]
-                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
-            }
-            for col_name, col_type in (
-                ("er_load", "TEXT"),
-                ("neuro_mode", "TEXT"),
-                ("free_resus_bays_override", "INTEGER"),
-                ("shift_updated_at", "TEXT"),
-            ):
-                if col_name not in existing_cols:
-                    self._conn.execute(
-                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
-                    )
-            self._conn.commit()
+
 
     # --- Event Log ---
 
@@ -704,22 +689,7 @@ class StateStore:
                 (event.model_dump_json(), event.timestamp.isoformat()),
             )
             self._conn.commit()
-            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
-            existing_cols = {
-                row["name"]
-                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
-            }
-            for col_name, col_type in (
-                ("er_load", "TEXT"),
-                ("neuro_mode", "TEXT"),
-                ("free_resus_bays_override", "INTEGER"),
-                ("shift_updated_at", "TEXT"),
-            ):
-                if col_name not in existing_cols:
-                    self._conn.execute(
-                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
-                    )
-            self._conn.commit()
+
 
     def list_events(self, incident_id: str | None = None) -> list[LiveEvent]:
         with self._lock:
@@ -902,22 +872,7 @@ class StateStore:
                 ),
             )
             self._conn.commit()
-            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
-            existing_cols = {
-                row["name"]
-                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
-            }
-            for col_name, col_type in (
-                ("er_load", "TEXT"),
-                ("neuro_mode", "TEXT"),
-                ("free_resus_bays_override", "INTEGER"),
-                ("shift_updated_at", "TEXT"),
-            ):
-                if col_name not in existing_cols:
-                    self._conn.execute(
-                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
-                    )
-            self._conn.commit()
+
         return saved
 
     def _apply_override(self, seed: Hospital, ov: HospitalOverride) -> Hospital:
@@ -1282,22 +1237,7 @@ class StateStore:
                     (updated_assignment.model_dump_json(), now_iso, updated_assignment.victim_id),
                 )
             self._conn.commit()
-            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
-            existing_cols = {
-                row["name"]
-                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
-            }
-            for col_name, col_type in (
-                ("er_load", "TEXT"),
-                ("neuro_mode", "TEXT"),
-                ("free_resus_bays_override", "INTEGER"),
-                ("shift_updated_at", "TEXT"),
-            ):
-                if col_name not in existing_cols:
-                    self._conn.execute(
-                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
-                    )
-            self._conn.commit()
+
             return updated_amb, updated_assignment
 
     # --- Incidents, Victims & Assignments ---
@@ -1357,22 +1297,7 @@ class StateStore:
                     (victim.id, incident.id, victim.model_dump_json(), now_iso),
                 )
             self._conn.commit()
-            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
-            existing_cols = {
-                row["name"]
-                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
-            }
-            for col_name, col_type in (
-                ("er_load", "TEXT"),
-                ("neuro_mode", "TEXT"),
-                ("free_resus_bays_override", "INTEGER"),
-                ("shift_updated_at", "TEXT"),
-            ):
-                if col_name not in existing_cols:
-                    self._conn.execute(
-                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
-                    )
-            self._conn.commit()
+
         return incident
 
     def list_incidents(self) -> list[Incident]:
@@ -1413,22 +1338,7 @@ class StateStore:
                     (a.victim_id, incident_id, a.model_dump_json(), now_iso),
                 )
             self._conn.commit()
-            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
-            existing_cols = {
-                row["name"]
-                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
-            }
-            for col_name, col_type in (
-                ("er_load", "TEXT"),
-                ("neuro_mode", "TEXT"),
-                ("free_resus_bays_override", "INTEGER"),
-                ("shift_updated_at", "TEXT"),
-            ):
-                if col_name not in existing_cols:
-                    self._conn.execute(
-                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
-                    )
-            self._conn.commit()
+
 
     def update_victim_triage(
         self,
@@ -1496,22 +1406,7 @@ class StateStore:
                 (updated_incident.model_dump_json(), now_iso, incident_id),
             )
             self._conn.commit()
-            # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
-            existing_cols = {
-                row["name"]
-                for row in self._conn.execute("PRAGMA table_info(hospital_overrides)").fetchall()
-            }
-            for col_name, col_type in (
-                ("er_load", "TEXT"),
-                ("neuro_mode", "TEXT"),
-                ("free_resus_bays_override", "INTEGER"),
-                ("shift_updated_at", "TEXT"),
-            ):
-                if col_name not in existing_cols:
-                    self._conn.execute(
-                        f"ALTER TABLE hospital_overrides ADD COLUMN {col_name} {col_type}"
-                    )
-            self._conn.commit()
+
             return updated, updated_incident
 
     def reoptimize_incident(
