@@ -317,8 +317,8 @@ def test_build_router_factory() -> None:
     assert isinstance(haversine_router, RoutingProvider)
     assert haversine_router.avg_speed_kmh == 36.0
 
-    with pytest.raises(NotImplementedError, match="T16"):
-        build_router(RoutingConfig(provider="osrm"))
+    osrm_router = build_router(RoutingConfig(provider="osrm"))
+    assert isinstance(osrm_router, RoutingProvider) and type(osrm_router).__name__ == "OsrmRouter"
 
     with pytest.raises(ValueError, match="unknown|Unknown"):
         build_router(RoutingConfig(provider="magic"))
