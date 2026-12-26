@@ -1,7 +1,7 @@
 ## Task
 - Task ID: `TXX`
 - Author: `Kartikey` | `Pushpit` | `Attishay`
-- Reviewer (rotation: Pushpit -> Kartikey, Attishay -> Pushpit, Kartikey -> Attishay): `@`
+- Reviewer (Kartikey reviews Pushpit & Attishay; Pushpit or Attishay reviews Kartikey): `@`
 
 ## Summary
 - What changed:

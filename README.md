@@ -22,8 +22,8 @@ Intake (text / buttons)
 - **Routing:** Static/haversine estimate first; OSRM later (`T16`)
 
 ## Team & Ownership
-- **Kartikey:** `routing.py`, `triage.py`, `optimizer.py`, `data/hospitals.json`, `data/ambulances.json`, `data/scenarios/`, `sim/` *(reviewed by Pushpit)*
-- **Pushpit:** `dedup.py`, `state.py`, `api/`, `telegram/`, `sms/`, `alerts/`, `ai/first_aid.py`, `data/first_aid.json` *(reviewed by Attishay)*
+- **Kartikey:** `routing.py`, `triage.py`, `optimizer.py`, `data/hospitals.json`, `data/ambulances.json`, `data/scenarios/`, `sim/` *(reviewed by Pushpit or Attishay; Kartikey reviews Pushpit's & Attishay's PRs)*
+- **Pushpit:** `dedup.py`, `state.py`, `api/`, `telegram/`, `sms/`, `alerts/`, `ai/first_aid.py`, `data/first_aid.json` *(reviewed by Kartikey)*
 - **Attishay:** `ai/intake.py`, `ai/hazard.py`, `frontend/` (`caller`, `crew`, `hospital`, `command`, `replay`) *(reviewed by Kartikey)*
 - **Shared:** `contracts/schemas.py`, `contracts/examples/*.json` *(requires approval from all 3 members)*
 

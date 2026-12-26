@@ -65,7 +65,7 @@ A decision-support layer for emergency dispatchers that assigns multiple road-cr
 3. Take **ONE** task owned by that person whose dependencies are done. Branch: `<name>/<task-id>-short-title`.
 4. Edit only that owner's folders. Changes to `contracts/` need all three members' approval in the PR.
 5. Write tests, run them, show the real output. Never claim untested work is done.
-6. Small commits: `T03: add triage rules`. Open a PR. Reviewers: **Pushpit reviews Kartikey**, **Attishay reviews Pushpit**, **Kartikey reviews Attishay**. Never push to `main`.
+6. Small commits: `T03: add triage rules`. Open a PR. Reviewers: **Kartikey reviews Pushpit's and Attishay's PRs**; for **Kartikey's own PRs**, Pushpit or Attishay reviews (and checks CI). Never push to `main`.
 7. Append to `docs/PROGRESS.md`: date, task, what changed, what is left, problems.
 8. Explain what you changed and why in simple Hinglish.
 9. If a requirement is unclear or breaks a hard rule, stop and ask.

@@ -1,6 +1,6 @@
 # Task Board
 
-Follow the workflow in [AGENTS.md](../AGENTS.md): take **ONE** task owned by you whose dependencies are done, work on branch `<name>/<task-id>-short-title`, open a PR, and get reviewed (**Pushpit reviews Kartikey, Attishay reviews Pushpit, Kartikey reviews Attishay**).
+Follow the workflow in [AGENTS.md](../AGENTS.md): take **ONE** task owned by you whose dependencies are done, work on branch `<name>/<task-id>-short-title`, open a PR, and get reviewed (**Kartikey reviews Pushpit's and Attishay's PRs; Pushpit or Attishay reviews Kartikey's PRs**).
 
 Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 
