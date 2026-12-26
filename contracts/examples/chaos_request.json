@@ -1,0 +1,6 @@
+{
+  "event_type": "ROAD_JAM",
+  "incident_id": "MCI-104",
+  "hospital_id": "SIM-H01",
+  "road_jam_extra_min": 20.0
+}

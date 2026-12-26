@@ -1,0 +1,11 @@
+{
+  "type": "PLAN_UPDATED",
+  "timestamp": "2026-12-26T17:12:30Z",
+  "incident_id": "MCI-104",
+  "data_mode": "SIMULATED",
+  "payload": {
+    "reason": "hospital_ct_down",
+    "hospital_id": "SIM-H02",
+    "rerouted_victims": ["V2"]
+  }
+}

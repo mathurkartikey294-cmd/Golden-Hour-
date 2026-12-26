@@ -1,0 +1,34 @@
+[
+  {
+    "id": "SIM-A01",
+    "type": "ALS",
+    "lat": 28.7420,
+    "lng": 77.1390,
+    "available_at": "2026-12-26T17:12:00Z",
+    "simulated": true
+  },
+  {
+    "id": "SIM-A02",
+    "type": "ALS",
+    "lat": 28.6980,
+    "lng": 77.1950,
+    "available_at": "2026-12-26T17:12:00Z",
+    "simulated": true
+  },
+  {
+    "id": "SIM-A03",
+    "type": "BLS",
+    "lat": 28.7580,
+    "lng": 77.1510,
+    "available_at": "2026-12-26T17:12:00Z",
+    "simulated": true
+  },
+  {
+    "id": "SIM-A04",
+    "type": "BLS",
+    "lat": 28.7310,
+    "lng": 77.1620,
+    "available_at": "2026-12-26T17:12:00Z",
+    "simulated": true
+  }
+]

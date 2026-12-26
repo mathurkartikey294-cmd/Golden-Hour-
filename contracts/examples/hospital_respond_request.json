@@ -1,0 +1,5 @@
+{
+  "action": "CT_DOWN",
+  "incident_id": "MCI-104",
+  "note": "Simulated override: scanner offline"
+}

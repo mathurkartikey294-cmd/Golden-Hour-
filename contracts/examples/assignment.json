@@ -1,0 +1,14 @@
+{
+  "victim_id": "V1",
+  "ambulance_id": "SIM-A01",
+  "hospital_id": "SIM-H01",
+  "eta_scene_min": 4.0,
+  "drive_min": 8.0,
+  "queue_min": 0.0,
+  "total_min": 15.0,
+  "reason": "ALS within 8 min; capabilities [trauma, ct, neuro] matched; PM-RAHAT tie-breaker",
+  "trip_number": 1,
+  "status": "ASSIGNED",
+  "call_hospital": false,
+  "loading_min": 3.0
+}

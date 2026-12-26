@@ -1,0 +1,31 @@
+{
+  "lat": 28.7495,
+  "lng": 77.1525,
+  "reported_at": "2026-12-26T17:12:00Z",
+  "victim_count": 5,
+  "observations": [
+    {
+      "label": "V1",
+      "injury_tags": ["head_injury", "severe_bleeding"],
+      "can_walk": false,
+      "unresponsive": true,
+      "abnormal_breathing": true,
+      "heavy_bleeding": true,
+      "airway_compromised": true,
+      "uncontrolled_bleeding": true
+    },
+    {
+      "label": "V2",
+      "injury_tags": ["limb_fracture"],
+      "can_walk": false,
+      "unresponsive": false,
+      "abnormal_breathing": null,
+      "heavy_bleeding": false,
+      "airway_compromised": null,
+      "uncontrolled_bleeding": null
+    }
+  ],
+  "hazards": ["vehicle_collision"],
+  "confidence": 0.86,
+  "raw_text": "Mukarba flyover ke paas car aur tempo takra gaye hain, 5 log ghayal hain, ek behosh hai aur sar se bahut khoon beh raha hai."
+}

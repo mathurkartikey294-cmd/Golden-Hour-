@@ -1,0 +1,65 @@
+{
+  "id": "MCI-104",
+  "title": "Mukarba Chowk / NH-44 Simulated Multi-Victim Crash (Fictional)",
+  "simulated": true,
+  "lat": 28.7495,
+  "lng": 77.1525,
+  "reported_at": "2026-12-26T17:12:00Z",
+  "victim_count": 5,
+  "caller_reports": [
+    {
+      "caller": "C1",
+      "victim_count": 5,
+      "note": "Initial report near flyover (simulated)"
+    },
+    {
+      "caller": "C2",
+      "victim_count": 4,
+      "note": "Duplicate report 120m away within 60s (simulated)"
+    },
+    {
+      "caller": "C3",
+      "victim_count": 6,
+      "note": "Conflicting count report; keep max, never sum (simulated)"
+    }
+  ],
+  "victims": [
+    {
+      "id": "V1",
+      "injury_tags": ["head_injury", "severe_bleeding"],
+      "can_walk": false,
+      "obeys_commands": false,
+      "airway_compromised": true,
+      "uncontrolled_bleeding": true,
+      "triage_source": "BYSTANDER"
+    },
+    {
+      "id": "V2",
+      "injury_tags": ["head_injury"],
+      "can_walk": false,
+      "obeys_commands": false,
+      "airway_compromised": false,
+      "uncontrolled_bleeding": false,
+      "triage_source": "BYSTANDER"
+    },
+    {
+      "id": "V3",
+      "injury_tags": ["limb_fracture"],
+      "can_walk": false,
+      "triage_source": "BYSTANDER"
+    },
+    {
+      "id": "V4",
+      "injury_tags": ["burn"],
+      "can_walk": false,
+      "triage_source": "BYSTANDER"
+    },
+    {
+      "id": "V5",
+      "injury_tags": ["minor_cut"],
+      "can_walk": true,
+      "triage_source": "BYSTANDER"
+    }
+  ],
+  "notes": "Seed scenario for T04/T13. Triage priorities must be computed by backend/app/core/triage.py."
+}

@@ -1,0 +1,12 @@
+{
+  "triage_source": "PARAMEDIC",
+  "can_walk": false,
+  "breathing_after_airway": true,
+  "resp_rate": 34,
+  "radial_pulse_present": true,
+  "cap_refill_gt_2s": false,
+  "obeys_commands": true,
+  "airway_compromised": false,
+  "uncontrolled_bleeding": false,
+  "injury_tags": ["limb_fracture"]
+}

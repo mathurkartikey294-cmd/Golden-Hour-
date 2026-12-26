@@ -1,0 +1,68 @@
+{
+  "_warning": "AGENTS MUST NOT WRITE OR EDIT MEDICAL TEXT. Humans must paste verified instructions from a named source (WHO / Indian Red Cross) with source_name and source_url before live use.",
+  "fallback": {
+    "title": "TODO_VERIFIED_TEXT",
+    "steps": ["TODO_VERIFIED_TEXT"],
+    "do_not": ["TODO_VERIFIED_TEXT"],
+    "source_name": null,
+    "source_url": null
+  },
+  "protocols": {
+    "severe_bleeding": {
+      "title": "TODO_VERIFIED_TEXT",
+      "steps": ["TODO_VERIFIED_TEXT"],
+      "do_not": ["TODO_VERIFIED_TEXT"],
+      "source_name": null,
+      "source_url": null
+    },
+    "unconscious_breathing": {
+      "title": "TODO_VERIFIED_TEXT",
+      "steps": ["TODO_VERIFIED_TEXT"],
+      "do_not": ["TODO_VERIFIED_TEXT"],
+      "source_name": null,
+      "source_url": null
+    },
+    "not_breathing": {
+      "title": "TODO_VERIFIED_TEXT",
+      "steps": ["TODO_VERIFIED_TEXT"],
+      "do_not": ["TODO_VERIFIED_TEXT"],
+      "source_name": null,
+      "source_url": null
+    },
+    "head_injury": {
+      "title": "TODO_VERIFIED_TEXT",
+      "steps": ["TODO_VERIFIED_TEXT"],
+      "do_not": ["TODO_VERIFIED_TEXT"],
+      "source_name": null,
+      "source_url": null
+    },
+    "suspected_spine_injury": {
+      "title": "TODO_VERIFIED_TEXT",
+      "steps": ["TODO_VERIFIED_TEXT"],
+      "do_not": ["TODO_VERIFIED_TEXT"],
+      "source_name": null,
+      "source_url": null
+    },
+    "limb_fracture": {
+      "title": "TODO_VERIFIED_TEXT",
+      "steps": ["TODO_VERIFIED_TEXT"],
+      "do_not": ["TODO_VERIFIED_TEXT"],
+      "source_name": null,
+      "source_url": null
+    },
+    "burn": {
+      "title": "TODO_VERIFIED_TEXT",
+      "steps": ["TODO_VERIFIED_TEXT"],
+      "do_not": ["TODO_VERIFIED_TEXT"],
+      "source_name": null,
+      "source_url": null
+    },
+    "minor_cut": {
+      "title": "TODO_VERIFIED_TEXT",
+      "steps": ["TODO_VERIFIED_TEXT"],
+      "do_not": ["TODO_VERIFIED_TEXT"],
+      "source_name": null,
+      "source_url": null
+    }
+  }
+}

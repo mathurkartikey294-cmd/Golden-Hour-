@@ -1,0 +1,15 @@
+{
+  "id": "SIM-H01",
+  "name": "North Delhi Simulated Trauma Centre (Fictional)",
+  "lat": 28.7362,
+  "lng": 77.1294,
+  "capabilities": ["trauma", "ct", "neuro", "ortho", "icu"],
+  "free_resus_bays": 1,
+  "ct_available": true,
+  "designated": true,
+  "status": "ACCEPT",
+  "updated_at": "2026-12-26T17:10:00Z",
+  "simulated": true,
+  "source_url": null,
+  "source_date": null
+}

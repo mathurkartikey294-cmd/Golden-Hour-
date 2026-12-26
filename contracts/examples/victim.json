@@ -1,0 +1,17 @@
+{
+  "id": "V1",
+  "priority": "RED",
+  "provisional": true,
+  "unstable": true,
+  "injury_tags": ["head_injury", "severe_bleeding"],
+  "required_capabilities": ["trauma", "ct", "neuro"],
+  "can_walk": false,
+  "breathing_after_airway": null,
+  "resp_rate": null,
+  "radial_pulse_present": null,
+  "cap_refill_gt_2s": null,
+  "obeys_commands": false,
+  "airway_compromised": true,
+  "uncontrolled_bleeding": true,
+  "triage_source": "BYSTANDER"
+}
