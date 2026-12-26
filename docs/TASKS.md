@@ -11,17 +11,17 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 | ID | Owner | Depends | Task | Status |
 |---|---|---|---|---|
 | T01 | All | - | Freeze schemas and examples | TODO |
-| T02 | Kartikey | T01 | Seed 8 hospitals, 4 ambulances (simulated, Delhi) | TODO |
-| T03 | Kartikey | T01 | START triage + unstable flag | TODO |
-| T04 | Kartikey | T02, T03 | CP-SAT optimizer | TODO |
-| T05 | Pushpit | T01 | REST + WebSocket + state (stub optimizer until T04 is merged) | TODO |
+| T02 | Kartikey | T01 | Seed 8 hospitals, 4 ambulances (simulated, Delhi) | DONE |
+| T03 | Kartikey | T01 | START triage + unstable flag | DONE |
+| T04 | Kartikey | T02, T03 | CP-SAT optimizer (routing helper merged) | IN_PROGRESS |
+| T05 | Pushpit | T01 | REST + WebSocket + state (stub optimizer until T04 is merged) | DONE |
 | T06 | Kartikey | T04 | Naive vs greedy vs optimal on 100 random seeded scenarios | TODO |
 | T07 | Pushpit | T04, T05 | Dedup, split, chaos: CT down, deterioration, road jam | TODO |
 | T08 | Attishay | T01 | Gemini text -> IntakeReport, with button fallback | TODO |
 | T09 | Attishay | T01 | Caller view + YES/NO confirmation | TODO |
-| T10 | Pushpit | T01 | First-aid router from JSON | TODO |
+| T10 | Pushpit | T01 | First-aid router from JSON | DONE |
 | T11 | Attishay | T01 | Command map + hospital card | TODO |
-| T12 | Pushpit | T05 | Telegram ACCEPT / NO BAY / CT DOWN / NO NEURO | TODO |
+| T12 | Pushpit | T05 | Telegram ACCEPT / NO BAY / CT DOWN / NO NEURO | DONE |
 | T14 | Attishay | T01 | Ambulance crew view (START form + maps + status) | TODO |
 | T13 | All | T02–T12, T14 | Integration + demo script | TODO |
 
@@ -35,28 +35,28 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** All example JSONs validate cleanly via `pytest backend/tests/test_contracts.py`; all 3 members approve PR.
 
 #### T02 — Seed 8 hospitals, 4 ambulances (simulated, Delhi)
-- **Owner:** Kartikey | **Depends:** T01 | **Status:** TODO
+- **Owner:** Kartikey | **Depends:** T01 | **Status:** DONE
 - **Goal:** Provide validated fictional Delhi seed hospitals (diverse capabilities, PM-RAHAT flags) and 4 simulated ambulances (2 ALS, 2 BLS).
 - **Files:** `data/hospitals.json`, `data/ambulances.json`, `data/scenarios/mci_104.json`, `backend/tests/test_seed_data.py`
 - **Steps:** Confirm coordinates/capabilities; write loader validation tests verifying `simulated: true` and schema compliance.
 - **Acceptance criteria:** All seed JSONs load and validate against `contracts/schemas.py` with tests passing.
 
 #### T03 — START triage + unstable flag
-- **Owner:** Kartikey | **Depends:** T01 | **Status:** TODO
+- **Owner:** Kartikey | **Depends:** T01 | **Status:** DONE
 - **Goal:** Implement deterministic adult START triage, bystander missing-vital safety defaults, and `UNSTABLE` flag.
 - **Files:** `backend/app/core/triage.py`, `backend/tests/test_triage.py`
 - **Steps:** Implement Rule 3, Rule 4, missing-vital minimum `YELLOW`/`RED` rule, `BLACK` guard for paramedic airway-opened check, and `unstable` flag.
 - **Acceptance criteria:** Every branch and boundary value (`RR=30` vs `31`, missing vitals, `PARAMEDIC` override) has a passing test.
 
 #### T04 — CP-SAT optimizer
-- **Owner:** Kartikey | **Depends:** T02, T03 | **Status:** TODO
+- **Owner:** Kartikey | **Depends:** T02, T03 | **Status:** IN_PROGRESS
 - **Goal:** Implement OR-Tools CP-SAT optimizer using `routing.py` haversine ETA + loading + drive + queue penalty, multi-trip ambulances, `ALS/BLS` rule, `PM-RAHAT` tie-breaker, `UNSTABLE` override, `UNKNOWN` penalty, and `>5 min` reroute threshold.
 - **Files:** `backend/app/core/routing.py`, `backend/app/core/optimizer.py`, `backend/tests/test_optimizer.py`
 - **Steps:** Implement haversine ETA helper; build CP-SAT model with configurable heuristics from env/config; add `MCI-104` test fixture.
 - **Acceptance criteria:** `MCI-104` scenario passes; capability, capacity, `CT_DOWN`/`NO_NEURO` scoping, `UNSTABLE`, `UNKNOWN`, `PM-RAHAT` tie-break, multi-trip, and `>5 min` hysteresis all tested.
 
 #### T05 — REST + WebSocket + state
-- **Owner:** Pushpit | **Depends:** T01 | **Status:** TODO
+- **Owner:** Pushpit | **Depends:** T01 | **Status:** DONE
 - **Goal:** Build SQLite-backed state store, REST endpoints, and `WS /live` broadcaster using a stub optimizer until `T04` merges.
 - **Files:** `backend/app/core/state.py`, `backend/app/api/routes.py`, `backend/app/api/ws.py`, `backend/app/main.py`, `backend/tests/test_api.py`
 - **Steps:** Implement SQLite persistence + temporary hospital overrides (never edit seed files); wire all contract endpoints; swap stub optimizer for `T04` after merge.
@@ -91,7 +91,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** Works cleanly on mobile viewport size against mock API; `npm run build` passes.
 
 #### T10 — First-aid router from JSON
-- **Owner:** Pushpit | **Depends:** T01 | **Status:** TODO
+- **Owner:** Pushpit | **Depends:** T01 | **Status:** DONE
 - **Goal:** Return verified protocol records from `data/first_aid.json` by `injury_tag` with a safe fallback for unknown tags. Do NOT write medical text.
 - **Files:** `backend/app/ai/first_aid.py`, `data/first_aid.json` (placeholders only until human pastes), `backend/tests/test_first_aid.py`
 - **Steps:** Load JSON; map known tags to entries; return safe fallback record on unknown/missing tag; verify no un-sourced text added by agent.
@@ -105,7 +105,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** Renders mock assignments and updates live via WebSocket; `npm run build` passes.
 
 #### T12 — Telegram hospital bot
-- **Owner:** Pushpit | **Depends:** T05 | **Status:** TODO
+- **Owner:** Pushpit | **Depends:** T05 | **Status:** DONE
 - **Goal:** Send zero-PII hospital pings with inline buttons (`ACCEPT`, `NO_BAY`, `CT_DOWN`, `NO_NEURO`) and 45s silence watchdog setting `UNKNOWN` + re-plan.
 - **Files:** `backend/app/telegram/bot.py`, `backend/tests/test_telegram.py`
 - **Steps:** Implement inline keyboards; verify zero patient identity in message payload; wire callback to `POST /hospitals/{id}/respond`; add 45s timeout timer.

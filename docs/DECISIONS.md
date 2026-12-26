@@ -34,15 +34,15 @@ Record every non-obvious trade-off, simplification, or human ER feedback change 
 - **Decision:** Exclude signal preemption from Phase 1 and Phase 2 builds; mention only as future integration potential on the roadmap slide (e.g., smart ATCS/ITMS controllers).
 - **Why:** Keeps hackathon scope focused, real, and reliably demonstrable.
 
-## ADR-006: `ACCEPT` clearing `CT_DOWN` / `NO_NEURO` overrides (open question for `T01` / `T12`)
+## ADR-006: `ACCEPT` clearing `CT_DOWN` / `NO_NEURO` overrides
 - **Date:** 2026-12-26
-- **Status:** Proposed (confirm during `T01` review)
-- **Context:** Contract clarifications currently say overrides clear on a later `ACCEPT`. Edge case: if a hospital taps `CT_DOWN` and later taps `ACCEPT` for an ortho/fracture victim, clearing `CT_DOWN` automatically would wrongly mark the CT scanner as working again.
-- **Options:** (a) Keep simple clearing on `ACCEPT` for v1 and document it, or (b) have `ACCEPT` clear only `NO_BAY`/`UNKNOWN` and add explicit `CT_UP`/`NEURO_UP` actions before `T12`.
+- **Status:** Accepted — Option (b)
+- **Decision:** `ACCEPT` clears only `no_bay` and `unknown`; `ct_down` and `no_neuro` persist until an explicit reset (`clear_hospital_override` / future `CT_UP` / `NEURO_UP`). Implemented in `T05` (`backend/app/core/state.py`).
+- **Why:** If a hospital taps `CT_DOWN` and later taps `ACCEPT` for an ortho/fracture victim, clearing `CT_DOWN` automatically would wrongly mark the CT scanner as working again.
 
 ## ADR-007: `BLACK` priority requires paramedic airway-opened confirmation
 - **Date:** 2026-12-26
-- **Status:** Proposed (confirm during `T01` review)
+- **Status:** Accepted
 - **Decision:** In `core/triage.py`, return `BLACK` only when `triage_source == PARAMEDIC` and `breathing_after_airway is False`. Bystander-only reports of abnormal/absent breathing stay `RED` (`provisional=True`).
 - **Why:** Untrained bystanders cannot reliably perform airway positioning and apnea confirmation.
 

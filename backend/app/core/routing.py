@@ -299,6 +299,7 @@ class RoutingProvider(Protocol):
         *,
         origin_id: str | None = None,
         dest_id: str | None = None,
+        route_key: str | None = None,
         road_jam_extra_min: JamOverrideMap | None = None,
     ) -> RouteEstimate:
         """Return distance, total ETA, applied jam extra, provider name, and fallback flag."""
@@ -311,6 +312,7 @@ class RoutingProvider(Protocol):
         *,
         origin_id: str | None = None,
         dest_id: str | None = None,
+        route_key: str | None = None,
         road_jam_extra_min: JamOverrideMap | None = None,
     ) -> float:
         """Return total ETA in minutes."""

@@ -241,8 +241,12 @@ def test_jam_override_rejects_invalid_entries(bad_map: dict) -> None:
 
 
 def test_haversine_router_conforms_to_protocol_and_returns_route_estimate() -> None:
+    import inspect
+
     router = HaversineRouter()
     assert isinstance(router, RoutingProvider)
+    assert "route_key" in inspect.signature(RoutingProvider.estimate).parameters
+    assert "route_key" in inspect.signature(RoutingProvider.travel_time_min).parameters
 
     est = router.estimate(
         MCI_104,
