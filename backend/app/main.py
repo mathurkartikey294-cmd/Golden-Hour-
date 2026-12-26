@@ -1,4 +1,4 @@
-"""FastAPI entrypoint (T05).
+"""FastAPI entrypoint (T05, T07).
 
 Owner: Pushpit.
 """
@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.api.routes import AppServices, router
 from backend.app.api.ws import LiveConnectionManager
-from backend.app.core.state import OptimizerFn, RuntimeConfig, StateStore, stub_optimize
+from backend.app.core.state import OptimizerFn, RuntimeConfig, StateStore, default_optimize
 
 load_dotenv()
 
@@ -23,7 +23,7 @@ load_dotenv()
 def create_app(
     *,
     state_store: StateStore | None = None,
-    optimizer_fn: OptimizerFn = stub_optimize,
+    optimizer_fn: OptimizerFn = default_optimize,
 ) -> FastAPI:
     """Create configured FastAPI app with injectable state store and optimizer."""
     owns_store = state_store is None
