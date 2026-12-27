@@ -12,7 +12,9 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import JSONResponse
 
 from backend.app.api.ws import LiveConnectionManager, build_live_event
+from backend.app.ai.intake import ButtonFallbackInput, extract_intake_from_text
 from backend.app.core.state import OptimizerFn, StateStore, default_optimize
+from pydantic import BaseModel, ConfigDict, Field
 from contracts.schemas import (
     AmbulanceStatusRequest,
     ChaosEventType,
@@ -29,6 +31,26 @@ from contracts.schemas import (
 )
 
 _DEFAULT_CHAOS_ROAD_JAM_MIN = 20.0
+
+
+class TextIntakeRequest(BaseModel):
+    """Free-text Hinglish/English/Hindi intake request routed through `T08`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = ""
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lng: float = Field(..., ge=-180.0, le=180.0)
+    direction: str | None = None
+    victim_count: int = Field(default=1, ge=1, le=50)
+    injury_tags: list[str] = Field(default_factory=list)
+    hazards: list[str] = Field(default_factory=list)
+    can_walk: bool | None = None
+    unresponsive: bool | None = None
+    abnormal_breathing: bool | None = None
+    heavy_bleeding: bool | None = None
+    airway_compromised: bool | None = None
+    uncontrolled_bleeding: bool | None = None
 
 
 @dataclass
@@ -161,6 +183,89 @@ async def submit_intake(report: IntakeReport, request: Request) -> JSONResponse:
             "incident": incident.model_dump(mode="json"),
             "assignments": [a.model_dump(mode="json") for a in assignments],
             "merged": merged,
+        },
+    )
+
+
+@router.post("/intake/text", status_code=status.HTTP_201_CREATED)
+async def submit_intake_text(body: TextIntakeRequest, request: Request) -> JSONResponse:
+    """Extract `IntakeReport` via `T08` (Gemini + button fallback), dedup, triage, and optimize."""
+    services = _get_services(request)
+    buttons = ButtonFallbackInput(
+        victim_count=body.victim_count,
+        injury_tags=tuple(body.injury_tags),
+        hazards=tuple(body.hazards),
+        can_walk=body.can_walk,
+        unresponsive=body.unresponsive,
+        abnormal_breathing=body.abnormal_breathing,
+        heavy_bleeding=body.heavy_bleeding,
+        airway_compromised=body.airway_compromised,
+        uncontrolled_bleeding=body.uncontrolled_bleeding,
+    )
+    extracted = extract_intake_from_text(
+        body.text,
+        lat=body.lat,
+        lng=body.lng,
+        buttons=buttons,
+    )
+    report = (
+        extracted.report.model_copy(update={"direction": body.direction})
+        if body.direction is not None
+        else extracted.report
+    )
+    incident, merged = services.store.ingest_intake(report)
+    incident, assignments, rerouted = services.store.reoptimize_incident(
+        incident.id,
+        optimizer_fn=services.optimizer_fn,
+    )
+    if merged:
+        await services.emit_event(
+            "INCIDENT_MERGED",
+            incident_id=incident.id,
+            payload={
+                "victim_count": incident.victim_count,
+                "report_count": incident.report_count,
+                "count_conflict": incident.count_conflict,
+                "hazards": incident.hazards,
+                "direction": incident.direction,
+                "used_fallback": extracted.used_fallback,
+            },
+        )
+        plan_reason = "duplicate_report_merged"
+        http_status = status.HTTP_200_OK
+    else:
+        await services.emit_event(
+            "INCIDENT_CREATED",
+            incident_id=incident.id,
+            payload={
+                "victim_count": incident.victim_count,
+                "hazards": incident.hazards,
+                "direction": incident.direction,
+                "provisional": True,
+                "used_fallback": extracted.used_fallback,
+            },
+        )
+        plan_reason = "initial_text_intake"
+        http_status = status.HTTP_201_CREATED
+
+    await services.emit_event(
+        "PLAN_UPDATED",
+        incident_id=incident.id,
+        payload={
+            "reason": plan_reason,
+            "assignment_count": len(assignments),
+            "rerouted_victims": rerouted,
+        },
+    )
+    return JSONResponse(
+        status_code=http_status,
+        content={
+            "incident": incident.model_dump(mode="json"),
+            "assignments": [a.model_dump(mode="json") for a in assignments],
+            "merged": merged,
+            "used_fallback": extracted.used_fallback,
+            "model_used": extracted.model_used,
+            "follow_up_questions": extracted.follow_up_questions,
         },
     )
 
@@ -362,9 +467,32 @@ async def hospital_heartbeat(
             "override": override.to_dict(),
         },
     )
+    affected_ids = [
+        inc.id
+        for inc in services.store.list_incidents()
+        if inc.status in {IncidentStatus.OPEN, IncidentStatus.ACTIVE}
+    ]
+    all_rerouted: list[str] = []
+    for inc_id in affected_ids:
+        _, _, rerouted = services.store.reoptimize_incident(
+            inc_id,
+            optimizer_fn=services.optimizer_fn,
+        )
+        all_rerouted.extend(rerouted)
+        await services.emit_event(
+            "PLAN_UPDATED",
+            incident_id=inc_id,
+            payload={
+                "reason": "shift_heartbeat",
+                "hospital_id": hospital.id,
+                "rerouted_victims": rerouted,
+            },
+        )
     return {
         "hospital": hospital.model_dump(mode="json"),
         "override": override.to_dict(),
+        "affected_incidents": affected_ids,
+        "rerouted_victims": all_rerouted,
     }
 
 

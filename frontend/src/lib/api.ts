@@ -47,9 +47,35 @@ export const api = {
   getHospitals: () => apiFetch<Hospital[]>("/hospitals"),
   getAmbulances: () => apiFetch<Ambulance[]>("/ambulances"),
   submitIntake: (report: IntakeReport) =>
-    apiFetch<IncidentBundle>("/intake", {
+    apiFetch<IncidentBundle & { merged?: boolean }>("/intake", {
       method: "POST",
       body: JSON.stringify(report),
+    }),
+  submitIntakeText: (body: {
+    text: string;
+    lat: number;
+    lng: number;
+    direction?: string | null;
+    victim_count?: number;
+    injury_tags?: string[];
+    hazards?: string[];
+    can_walk?: boolean | null;
+    unresponsive?: boolean | null;
+    abnormal_breathing?: boolean | null;
+    heavy_bleeding?: boolean | null;
+    airway_compromised?: boolean | null;
+    uncontrolled_bleeding?: boolean | null;
+  }) =>
+    apiFetch<
+      IncidentBundle & {
+        merged: boolean;
+        used_fallback: boolean;
+        model_used: string | null;
+        follow_up_questions: string[];
+      }
+    >("/intake/text", {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
   optimizeIncident: (id: string) =>
     apiFetch<IncidentBundle & { rerouted_victims: string[] }>(

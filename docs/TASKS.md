@@ -10,7 +10,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 
 | ID | Owner | Depends | Task | Status |
 |---|---|---|---|---|
-| T01 | All | - | Freeze schemas and examples | TODO |
+| T01 | All | - | Freeze schemas and examples | IN_PROGRESS |
 | T02 | Kartikey | T01 | Seed 8 hospitals, 4 ambulances (simulated, Delhi) | DONE |
 | T03 | Kartikey | T01 | START triage + unstable flag | DONE |
 | T04 | Kartikey | T02, T03 | CP-SAT optimizer | DONE |
@@ -23,12 +23,12 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 | T11 | Attishay | T01 | Command map + hospital card | DONE |
 | T12 | Pushpit | T05 | Telegram ACCEPT / NO BAY / CT DOWN / NO NEURO | DONE |
 | T14 | Attishay | T01 | Ambulance crew view (START form + maps + status) | DONE |
-| T13 | All | T02–T12, T14 | Integration + demo script | TODO |
+| T13 | All | T02–T12, T14 | Integration + demo script | IN_PROGRESS |
 
 ### Phase 1 Task Details
 
 #### T01 — Freeze schemas and examples
-- **Owner:** All | **Depends:** - | **Status:** TODO
+- **Owner:** All | **Depends:** - | **Status:** IN_PROGRESS
 - **Goal:** Review and freeze shared Pydantic v2 schemas and example JSON fixtures so all three members build against identical contracts.
 - **Files:** `contracts/schemas.py`, `contracts/examples/*.json`, `backend/tests/test_contracts.py`, `docs/CONTRACTS.md`
 - **Steps:** Review bootstrap schemas; resolve ADR-006 (`ACCEPT` vs `CT_DOWN`/`NO_NEURO` clear rule) and confirm `POST /incidents/{id}/split`; merge with all 3 approvals.
@@ -119,7 +119,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** Paramedic input overrides provisional priority and triggers re-plan; Google Maps deep link opens assigned hospital coords; `npm run build` passes.
 
 #### T13 — Integration + demo script
-- **Owner:** All | **Depends:** T02–T12, T14 | **Status:** TODO
+- **Owner:** All | **Depends:** T02–T12, T14 | **Status:** IN_PROGRESS
 - **Goal:** Full end-to-end integration of all modules and repeatable stage demo script.
 - **Files:** `docs/DEMO.md`, integration tests across `backend/tests/` and `frontend/`
 - **Steps:** Connect real optimizer, intake, Telegram bot, and all 4 frontend views; script `MCI-104` walkthrough + chaos triggers.
