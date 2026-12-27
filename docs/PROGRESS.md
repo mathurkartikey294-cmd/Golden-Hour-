@@ -104,4 +104,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
 ### 2026-12-27 — T13 first-aid API glue (Pushpit)
 - **Changed:** Added `GET /first-aid` (supported tags + deduplicated multi-tag lookup) and `GET /first-aid/{injury_tag}` wired directly to `backend/app/ai/first_aid.py` (`T10`); left `data/first_aid.json` untouched with `TODO_VERIFIED_TEXT` placeholders only and kept Pushpit `PENDING` on `T01` per user instruction. Extended `backend/tests/test_integration_t13.py` to verify known and fallback cards.
 - **Left:** Pushpit `T01` approval when ready; human-pasted WHO / Indian Red Cross text in `data/first_aid.json`; live 3× stage demo runs logged in `docs/DEMO.md`; Kartikey to review and merge PR into `main`.
+
+### 2026-12-27 — T20 (Pushpit — Phase 2)
+- **Changed:** Implemented rule-based zero-PII blood bank and fire/police alert engine (`should_alert_blood_bank`, `should_alert_fire`, `should_alert_police`, `MultiAgencyNotifier` restricted to env test chat IDs with dry-run fallback) and `build_incident_replay` timeline reconstructor in `backend/app/alerts/notifier.py`. Added `GET /events`, `GET /incidents/{id}/events`, and `POST /incidents/{id}/alerts/evaluate` in `backend/app/api/routes.py`, plus `backend/tests/test_alerts_replay.py`.
+- **Left:** Connect real test-chat IDs in local `.env` for live Telegram delivery tests; Kartikey to review and merge PR into `main` (Phase 2 branch).
 - **Problems:** None.
