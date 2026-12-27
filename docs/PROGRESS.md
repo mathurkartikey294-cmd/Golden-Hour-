@@ -96,3 +96,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
   - Updated `docs/TASKS.md` (`T01`, `T13` → `IN_PROGRESS`).
 - **Left:** Pushpit's `T01` approval; `T06` `--with-t04` report generation in Python 3.11/3.12 venv; human-pasted WHO / Indian Red Cross text in `data/first_aid.json`; local `.env` keys (`GEMINI_API_KEY`, `GEMINI_MODEL`, optional Telegram token); executing `docs/DEMO.md` 3× in a row without edits.
 - **Problems:** Local Python `3.15-32` lacks `ortools`/`fastapi`/`httpx`; full integration smoke test `test_integration_t13.py` is verified via GitHub Actions CI on Python 3.11.
+
+### 2026-12-27 — T19 (Pushpit — Phase 2)
+- **Changed:** Implemented compact zero-PII binary/ASCII SMS fallback codec (23-byte raw / 32-byte Base64 ASCII `IntakeReport`, compact `<50 byte` hospital responses, CRC-16 integrity verification) and `SimulatedSmsGateway` (strict `<50 byte` enforcement + drop/corrupt fault hooks) in `backend/app/sms/codec.py`. Added `backend/tests/test_sms.py`.
+- **Left:** Kartikey to review and merge PR into `main` (Phase 2 branch; `T13` live 3× demo runs still pending per task board).
+- **Problems:** None.
