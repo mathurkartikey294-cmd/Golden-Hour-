@@ -117,3 +117,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
 - **Changed:** Implemented pure-stdlib `scrypt` password hashing, HMAC-SHA256 expiring bearer tokens, `DISPATCHER`/`CREW`/`HOSPITAL` RBAC with hospital/ambulance scope checks, spoof-proof audit `actor_id` enforcement, audit entries for login/denials/rate-limits, and `SlidingWindowRateLimiter` on public intake (`/intake`, `/intake/text`) + `/auth/login` in `backend/app/api/auth.py`, wired into `routes.py` and `main.py` gated by `AUTH_ENABLED` (default `false` so existing `T13` demo stays compatible). Added `backend/tests/test_auth_ratelimit.py`.
 - **Left:** Set `AUTH_ENABLED=true`, `AUTH_SECRET_KEY`, and `AUTH_USERS_JSON` in deployment env; Kartikey to review and merge PR into `main` (Phase 2 branch).
 - **Problems:** None.
+
+### 2026-12-27 — T23 (Pushpit — Phase 2)
+- **Changed:** Added `Dockerfile.backend` (non-root `appuser`, `/health` check), `docker-compose.yml` (`DATA_MODE=SIMULATED`, persistent SQLite volume), `scripts/run_local.{ps1,sh}` (one-command local launch), `scripts/reset_demo.{ps1,sh}` (safe DB cleanup), `docs/DEPLOY.md`, `StateStore.reset_demo_state()`, `POST /demo/reset` (blocked when `APP_ENV=production`, `DISPATCHER`-only when `AUTH_ENABLED=true`, seed JSON untouched), and `backend/tests/test_deploy_config.py`. Stacked on `pushpit/T18-auth-rbac-ratelimit`.
+- **Left:** Merge `T18` first, then Kartikey to review and merge `T23` (and verify on a clean machine with Docker or local script).
+- **Problems:** None.
