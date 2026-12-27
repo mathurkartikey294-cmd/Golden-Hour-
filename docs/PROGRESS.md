@@ -112,4 +112,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
 ### 2026-12-27 — T19 (Pushpit — Phase 2)
 - **Changed:** Implemented compact zero-PII binary/ASCII SMS fallback codec (23-byte raw / 32-byte Base64 ASCII `IntakeReport`, compact `<50 byte` hospital responses, CRC-16 integrity verification) and `SimulatedSmsGateway` (strict `<50 byte` enforcement + drop/corrupt fault hooks) in `backend/app/sms/codec.py`. Added `backend/tests/test_sms.py`.
 - **Left:** Kartikey to review and merge PR into `main` (Phase 2 branch; `T13` live 3× demo runs still pending per task board).
+
+### 2026-12-27 — T18 (Pushpit — Phase 2)
+- **Changed:** Implemented pure-stdlib `scrypt` password hashing, HMAC-SHA256 expiring bearer tokens, `DISPATCHER`/`CREW`/`HOSPITAL` RBAC with hospital/ambulance scope checks, spoof-proof audit `actor_id` enforcement, audit entries for login/denials/rate-limits, and `SlidingWindowRateLimiter` on public intake (`/intake`, `/intake/text`) + `/auth/login` in `backend/app/api/auth.py`, wired into `routes.py` and `main.py` gated by `AUTH_ENABLED` (default `false` so existing `T13` demo stays compatible). Added `backend/tests/test_auth_ratelimit.py`.
+- **Left:** Set `AUTH_ENABLED=true`, `AUTH_SECRET_KEY`, and `AUTH_USERS_JSON` in deployment env; Kartikey to review and merge PR into `main` (Phase 2 branch).
 - **Problems:** None.

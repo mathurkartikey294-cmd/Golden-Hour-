@@ -12,6 +12,13 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import JSONResponse
 
 from backend.app.alerts.notifier import MultiAgencyNotifier, build_incident_replay
+from backend.app.api.auth import (
+    AuthManager,
+    AuthPrincipal,
+    Role,
+    SlidingWindowRateLimiter,
+    extract_principal_from_request,
+)
 from backend.app.api.ws import LiveConnectionManager, build_live_event
 from backend.app.ai.first_aid import (
     get_first_aid_card,
@@ -59,6 +66,15 @@ class TextIntakeRequest(BaseModel):
     uncontrolled_bleeding: bool | None = None
 
 
+class LoginRequest(BaseModel):
+    """Credentials for `POST /auth/login` (T18)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
+
+
 @dataclass
 class AppServices:
     """Container attached to `app.state.services` for clean DI and T12 integration."""
@@ -66,6 +82,8 @@ class AppServices:
     store: StateStore
     ws_manager: LiveConnectionManager
     optimizer_fn: OptimizerFn = default_optimize
+    auth: AuthManager | None = None
+    intake_limiter: SlidingWindowRateLimiter | None = None
 
     async def emit_event(
         self,
@@ -129,7 +147,153 @@ def _get_services(request: Request) -> AppServices:
     return request.app.state.services
 
 
+def _client_key(request: Request) -> str:
+    return request.client.host if request.client and request.client.host else "unknown"
+
+
+def _enforce_intake_rate_limit(request: Request, services: AppServices) -> None:
+    limiter = services.intake_limiter
+    if limiter is None:
+        return
+    allowed, retry_after = limiter.check(_client_key(request))
+    if not allowed:
+        services.store.record_override_audit(
+            hospital_id="SYSTEM",
+            action="RATE_LIMIT_BLOCKED",
+            incident_id=None,
+            actor_id=_client_key(request),
+            note=f"path={request.url.path}",
+            payload={"retry_after_sec": retry_after},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Public intake rate limit exceeded. Try again shortly.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def _require_roles(
+    request: Request,
+    services: AppServices,
+    allowed_roles: set[Role],
+    *,
+    hospital_id: str | None = None,
+    ambulance_id: str | None = None,
+) -> AuthPrincipal:
+    auth = services.auth
+    if auth is None or not auth.enabled:
+        return AuthPrincipal(actor_id="dev_mode", role=Role.DISPATCHER, authenticated=False)
+
+    principal = extract_principal_from_request(auth, request)
+    if principal.role not in allowed_roles:
+        services.store.record_override_audit(
+            hospital_id=hospital_id or "SYSTEM",
+            action="AUTH_DENIED",
+            incident_id=None,
+            actor_id=principal.actor_id,
+            note=f"role={principal.role.value};path={request.url.path}",
+            payload={"allowed_roles": sorted(r.value for r in allowed_roles)},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Role '{principal.role.value}' is not authorized for this action.",
+        )
+
+    if (
+        hospital_id is not None
+        and principal.role == Role.HOSPITAL
+        and principal.hospital_id is not None
+        and principal.hospital_id != hospital_id
+    ):
+        services.store.record_override_audit(
+            hospital_id=hospital_id,
+            action="AUTH_DENIED",
+            incident_id=None,
+            actor_id=principal.actor_id,
+            note=f"hospital_scope_mismatch:{principal.hospital_id}!={hospital_id}",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Hospital token scoped to '{principal.hospital_id}' cannot act on '{hospital_id}'.",
+        )
+
+    if (
+        ambulance_id is not None
+        and principal.role == Role.CREW
+        and principal.ambulance_id is not None
+        and principal.ambulance_id != ambulance_id
+    ):
+        services.store.record_override_audit(
+            hospital_id="SYSTEM",
+            action="AUTH_DENIED",
+            incident_id=None,
+            actor_id=principal.actor_id,
+            note=f"ambulance_scope_mismatch:{principal.ambulance_id}!={ambulance_id}",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Crew token scoped to '{principal.ambulance_id}' cannot update '{ambulance_id}'.",
+        )
+    return principal
+
+
 router = APIRouter()
+
+
+@router.post("/auth/login")
+def login(body: LoginRequest, request: Request) -> dict[str, Any]:
+    """Issue a signed expiring bearer token for DISPATCHER, CREW, or HOSPITAL (T18)."""
+    services = _get_services(request)
+    _enforce_intake_rate_limit(request, services)
+    auth = services.auth
+    if auth is None or not auth.enabled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Authentication is disabled (set AUTH_ENABLED=true).",
+        )
+    principal = auth.authenticate(body.username, body.password)
+    if principal is None:
+        services.store.record_override_audit(
+            hospital_id="SYSTEM",
+            action="AUTH_LOGIN_FAILED",
+            incident_id=None,
+            actor_id=body.username,
+            note=f"client={_client_key(request)}",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password.",
+        )
+    token = auth.issue_token(principal)
+    services.store.record_override_audit(
+        hospital_id=principal.hospital_id or "SYSTEM",
+        action="AUTH_LOGIN_OK",
+        incident_id=None,
+        actor_id=principal.actor_id,
+        note=f"role={principal.role.value}",
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "actor_id": principal.actor_id,
+        "role": principal.role.value,
+        "hospital_id": principal.hospital_id,
+        "ambulance_id": principal.ambulance_id,
+        "expires_in_sec": auth.token_ttl_sec,
+    }
+
+
+@router.get("/auth/me")
+def get_me(request: Request) -> dict[str, Any]:
+    services = _get_services(request)
+    principal = _require_roles(request, services, {Role.DISPATCHER, Role.CREW, Role.HOSPITAL})
+    return {
+        "actor_id": principal.actor_id,
+        "role": principal.role.value,
+        "hospital_id": principal.hospital_id,
+        "ambulance_id": principal.ambulance_id,
+        "authenticated": principal.authenticated,
+    }
 
 
 @router.get("/health")
@@ -141,6 +305,7 @@ def health(request: Request) -> dict[str, str]:
 @router.post("/intake", status_code=status.HTTP_201_CREATED)
 async def submit_intake(report: IntakeReport, request: Request) -> JSONResponse:
     services = _get_services(request)
+    _enforce_intake_rate_limit(request, services)
     incident, merged = services.store.ingest_intake(report)
     incident, assignments, rerouted = services.store.reoptimize_incident(
         incident.id,
@@ -197,6 +362,7 @@ async def submit_intake(report: IntakeReport, request: Request) -> JSONResponse:
 async def submit_intake_text(body: TextIntakeRequest, request: Request) -> JSONResponse:
     """Extract `IntakeReport` via `T08` (Gemini + button fallback), dedup, triage, and optimize."""
     services = _get_services(request)
+    _enforce_intake_rate_limit(request, services)
     buttons = ButtonFallbackInput(
         victim_count=body.victim_count,
         injury_tags=tuple(body.injury_tags),
@@ -279,12 +445,14 @@ async def submit_intake_text(body: TextIntakeRequest, request: Request) -> JSONR
 @router.get("/incidents")
 def list_incidents(request: Request) -> list[dict[str, Any]]:
     services = _get_services(request)
+    _require_roles(request, services, {Role.DISPATCHER, Role.CREW, Role.HOSPITAL})
     return [inc.model_dump(mode="json") for inc in services.store.list_incidents()]
 
 
 @router.get("/incidents/{incident_id}")
 def get_incident(incident_id: str, request: Request) -> dict[str, Any]:
     services = _get_services(request)
+    _require_roles(request, services, {Role.DISPATCHER, Role.CREW, Role.HOSPITAL})
     try:
         incident = services.store.get_incident(incident_id)
     except KeyError as exc:
@@ -299,6 +467,7 @@ def get_incident(incident_id: str, request: Request) -> dict[str, Any]:
 @router.post("/incidents/{incident_id}/optimize")
 async def optimize_incident_route(incident_id: str, request: Request) -> dict[str, Any]:
     services = _get_services(request)
+    _require_roles(request, services, {Role.DISPATCHER})
     try:
         incident, assignments, rerouted = services.store.reoptimize_incident(
             incident_id,
@@ -331,6 +500,7 @@ async def split_incident(
 ) -> dict[str, Any]:
     """Dispatcher SPLIT (Rule 9): move selected victims into a new child incident."""
     services = _get_services(request)
+    _require_roles(request, services, {Role.DISPATCHER})
     try:
         parent, child, moved_ids = services.store.split_incident(incident_id, body)
     except KeyError as exc:
@@ -387,6 +557,7 @@ async def split_incident(
 @router.get("/hospitals")
 def list_hospitals(request: Request) -> list[dict[str, Any]]:
     services = _get_services(request)
+    _require_roles(request, services, {Role.DISPATCHER, Role.CREW, Role.HOSPITAL})
     return [h.model_dump(mode="json") for h in services.store.list_hospitals()]
 
 
@@ -397,6 +568,13 @@ async def hospital_respond(
     request: Request,
 ) -> dict[str, Any]:
     services = _get_services(request)
+    principal = _require_roles(
+        request,
+        services,
+        {Role.HOSPITAL, Role.DISPATCHER},
+        hospital_id=hospital_id,
+    )
+    effective_actor = principal.actor_id if principal.authenticated else body.actor_id
     try:
         services.store.get_incident(body.incident_id)
         hospital, override = services.store.apply_hospital_action(
@@ -404,7 +582,7 @@ async def hospital_respond(
             HospitalRespondAction(body.action),
             body.incident_id,
             note=body.note,
-            actor_id=body.actor_id,
+            actor_id=effective_actor,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -452,8 +630,19 @@ async def hospital_heartbeat(
 ) -> dict[str, Any]:
     """6-8 hr Shift Readiness Heartbeat (ADR-011): baseline ER load, CT, neuro mode."""
     services = _get_services(request)
+    principal = _require_roles(
+        request,
+        services,
+        {Role.HOSPITAL, Role.DISPATCHER},
+        hospital_id=hospital_id,
+    )
+    effective_body = (
+        body.model_copy(update={"actor_id": principal.actor_id})
+        if principal.authenticated
+        else body
+    )
     try:
-        hospital, override = services.store.apply_shift_heartbeat(hospital_id, body)
+        hospital, override = services.store.apply_shift_heartbeat(hospital_id, effective_body)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -509,6 +698,7 @@ def get_override_audit(
 ) -> dict[str, Any]:
     """Immutable surge/fault/heartbeat audit log for 112 / CMO anti-dumping oversight."""
     services = _get_services(request)
+    _require_roles(request, services, {Role.DISPATCHER})
     return {
         "entries": services.store.list_override_audit(hospital_id=hospital_id),
         "summary_by_hospital": services.store.get_override_summary(),
@@ -518,6 +708,7 @@ def get_override_audit(
 @router.get("/ambulances")
 def list_ambulances(request: Request) -> list[dict[str, Any]]:
     services = _get_services(request)
+    _require_roles(request, services, {Role.DISPATCHER, Role.CREW, Role.HOSPITAL})
     return [a.model_dump(mode="json") for a in services.store.list_ambulances()]
 
 
@@ -528,6 +719,12 @@ async def update_ambulance_status(
     request: Request,
 ) -> dict[str, Any]:
     services = _get_services(request)
+    _require_roles(
+        request,
+        services,
+        {Role.CREW, Role.DISPATCHER},
+        ambulance_id=ambulance_id,
+    )
     try:
         amb, assignment = services.store.update_ambulance_status(ambulance_id, body)
     except KeyError as exc:
@@ -569,6 +766,7 @@ async def update_victim_triage(
     request: Request,
 ) -> dict[str, Any]:
     services = _get_services(request)
+    _require_roles(request, services, {Role.CREW, Role.DISPATCHER})
     try:
         prev_victim, _ = services.store.get_victim(victim_id)
         victim, incident = services.store.update_victim_triage(victim_id, body)
@@ -630,6 +828,7 @@ def _target_incident_ids(store: StateStore, incident_id: str | None) -> list[str
 async def inject_chaos(body: ChaosRequest, request: Request) -> dict[str, Any]:
     """Inject simulated chaos events (T07) and automatically re-optimize affected incidents."""
     services = _get_services(request)
+    _require_roles(request, services, {Role.DISPATCHER})
     store = services.store
     event_type = body.event_type
 
