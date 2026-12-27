@@ -172,6 +172,20 @@ def test_rbac_enforcement_scope_checks_and_spoof_proof_audit(tmp_path: Path) -> 
             assert ct_entry["actor_id"] == "hosp_h01"
             assert any(e["action"] == "AUTH_DENIED" for e in entries)
             assert any(e["action"] == "AUTH_LOGIN_FAILED" for e in entries)
+
+            # T20 event/alert endpoints must also enforce RBAC when AUTH_ENABLED=true.
+            assert client.get("/events").status_code == 401
+            assert client.get("/events", headers=crew_hdr).status_code == 403
+            assert client.get("/events", headers=disp_hdr).status_code == 200
+            assert client.get(f"/incidents/{inc_id}/events", headers=hosp_hdr).status_code == 200
+            assert (
+                client.post(f"/incidents/{inc_id}/alerts/evaluate", headers=crew_hdr).status_code
+                == 403
+            )
+            assert (
+                client.post(f"/incidents/{inc_id}/alerts/evaluate", headers=disp_hdr).status_code
+                == 200
+            )
     finally:
         store.close()
 

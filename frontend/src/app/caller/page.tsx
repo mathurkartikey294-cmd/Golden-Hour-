@@ -87,6 +87,9 @@ export default function CallerPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submittedReport, setSubmittedReport] = useState<IntakeReport | null>(null);
   const [incidentId, setIncidentId] = useState<string | null>(null);
+  const [firstAidCards, setFirstAidCards] = useState<
+    { tag: string; title: string; is_placeholder: boolean; steps: string[] }[]
+  >([]);
 
   const toggleItem = (
     list: string[],
@@ -168,10 +171,17 @@ export default function CallerPage() {
       setSubmittedReport(payload);
       setIncidentId(res.incident.id);
       setMode("live");
+      try {
+        const fa = await api.getFirstAid(injuryTags.length > 0 ? injuryTags : ["fallback"]);
+        setFirstAidCards(fa.cards);
+      } catch {
+        setFirstAidCards([]);
+      }
     } catch {
       // Offline / mock fallback so phone UI works standalone against mock API.
       setSubmittedReport(payload);
       setIncidentId("MOCK-INC-LOCAL");
+      setFirstAidCards([]);
       setMode("mock");
     } finally {
       setSubmitting(false);
@@ -395,11 +405,22 @@ export default function CallerPage() {
             paramedic START input arrives.
           </div>
 
-          {/* Hard Rule 2: Zero AI-written medical advice — placeholder only. */}
+          {/* Hard Rule 2: Zero AI-written medical advice — backend returns verified JSON or placeholder only. */}
           <div className="alert alert-warn">
             <strong>Verified First-Aid Card (data/first_aid.json):</strong>{" "}
-            <code>TODO_VERIFIED_TEXT</code> — Awaiting human-verified WHO / Indian Red
-            Cross instructions with source URL.
+            {firstAidCards.length > 0 ? (
+              <span>
+                {firstAidCards.map((c) => `${c.tag}: ${c.title}`).join(" | ")}
+                {firstAidCards.some((c) => c.is_placeholder)
+                  ? " — Awaiting human-verified WHO / Indian Red Cross text with source URL."
+                  : ""}
+              </span>
+            ) : (
+              <span>
+                <code>TODO_VERIFIED_TEXT</code> — Awaiting human-verified WHO / Indian Red
+                Cross instructions with source URL.
+              </span>
+            )}
           </div>
 
           <div className="code-box">{JSON.stringify(submittedReport, null, 2)}</div>

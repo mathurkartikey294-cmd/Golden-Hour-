@@ -1054,6 +1054,7 @@ def list_events(
 ) -> list[dict[str, Any]]:
     """Return ordered event log entries for replay and auditing (T20)."""
     services = _get_services(request)
+    _require_roles(request, services, {Role.DISPATCHER})
     events = services.store.list_events(incident_id=incident_id)
     if event_type is not None:
         events = [e for e in events if e.type == event_type]
@@ -1064,6 +1065,7 @@ def list_events(
 def get_incident_replay(incident_id: str, request: Request) -> dict[str, Any]:
     """Return chronological replay timeline reconstructed from the event log (T20)."""
     services = _get_services(request)
+    _require_roles(request, services, {Role.DISPATCHER, Role.CREW, Role.HOSPITAL})
     events = services.store.list_events(incident_id=incident_id)
     if not events:
         try:
@@ -1077,6 +1079,7 @@ def get_incident_replay(incident_id: str, request: Request) -> dict[str, Any]:
 async def evaluate_incident_alerts(incident_id: str, request: Request) -> dict[str, Any]:
     """Evaluate zero-PII blood bank and fire/police alert rules (dry-run without send_fn)."""
     services = _get_services(request)
+    _require_roles(request, services, {Role.DISPATCHER})
     try:
         incident = services.store.get_incident(incident_id)
     except KeyError as exc:

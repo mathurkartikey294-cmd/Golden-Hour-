@@ -91,6 +91,8 @@ Invoke-RestMethod -Method Post http://localhost:8000/chaos -ContentType "applica
 
 | Run # | Date | Runner | Backend + Frontend Clean? | Twists Passed? | Notes |
 |---|---|---|---|---|---|
-| 1 | — | — | [ ] | [ ] | Pending live run |
-| 2 | — | — | [ ] | [ ] | Pending live run |
-| 3 | — | — | [ ] | [ ] | Pending live run |
+| 1 | 2026-12-27 | Automated live `uvicorn` (API only) | Backend PASS (UI pending human click-through) | [x] | `inc=INC-40B24EA5`, `locked=SIM-H08`, `events=10`, `alerts=2`, fallback intake, dedup max/conflict, opposite-lane separate, `/first-aid` placeholders, START override, `<5m` lock + heartbeat CT=OFF, `HOSPITAL_SILENT`→`UNKNOWN`, `ROAD_JAM`, `/audit/overrides`, `/demo/reset` |
+| 2 | 2026-12-27 | Automated live `uvicorn` (API only) | Backend PASS (UI pending human click-through) | [x] | `inc=INC-4F33D84A`, `locked=SIM-H08`, `events=10`, `alerts=2` |
+| 3 | 2026-12-27 | Automated live `uvicorn` (API only) | Backend PASS (UI pending human click-through) | [x] | `inc=INC-3CD83416`, `locked=SIM-H08`, `events=10`, `alerts=2` |
+
+> Note: Automated 3× live `uvicorn` API verification passed without edits. Full stage `T13` acceptance still requires: human `.env` keys (if demonstrating live Gemini/Telegram), WHO / Indian Red Cross text in `data/first_aid.json`, and 1 visual browser/phone run (`npm run dev`).

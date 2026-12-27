@@ -104,6 +104,21 @@ export const api = {
     const qs = hospitalId ? `?hospital_id=${encodeURIComponent(hospitalId)}` : "";
     return apiFetch<OverrideAuditResponse>(`/audit/overrides${qs}`);
   },
+  getFirstAid: (tags: string[]) => {
+    const qs = tags.length > 0 ? `?tags=${encodeURIComponent(tags.join(","))}` : "";
+    return apiFetch<{
+      supported_tags: string[];
+      cards: {
+        tag: string;
+        matched: boolean;
+        is_placeholder: boolean;
+        title: string;
+        steps: string[];
+        do_not: string[];
+        source_url?: string | null;
+      }[];
+    }>(`/first-aid${qs}`);
+  },
   updateVictimTriage: (victimId: string, body: TriageUpdateRequest) =>
     apiFetch<{
       victim: Victim;

@@ -10,12 +10,12 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 
 | ID | Owner | Depends | Task | Status |
 |---|---|---|---|---|
-| T01 | All | - | Freeze schemas and examples | IN_REVIEW |
+| T01 | All | - | Freeze schemas and examples | DONE |
 | T02 | Kartikey | T01 | Seed 8 hospitals, 4 ambulances (simulated, Delhi) | DONE |
 | T03 | Kartikey | T01 | START triage + unstable flag | DONE |
 | T04 | Kartikey | T02, T03 | CP-SAT optimizer | DONE |
 | T05 | Pushpit | T01 | REST + WebSocket + state (stub optimizer until T04 is merged) | DONE |
-| T06 | Kartikey | T04 | Naive vs greedy vs optimal on 100 random seeded scenarios | IN_PROGRESS |
+| T06 | Kartikey | T04 | Naive vs greedy vs optimal on 100 random seeded scenarios | DONE |
 | T07 | Pushpit | T04, T05 | Dedup, split, chaos: CT down, deterioration, road jam | DONE |
 | T08 | Attishay | T01 | Gemini text -> IntakeReport, with button fallback | DONE |
 | T09 | Attishay | T01 | Caller view + YES/NO confirmation | DONE |
@@ -28,7 +28,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 ### Phase 1 Task Details
 
 #### T01 — Freeze schemas and examples
-- **Owner:** All | **Depends:** - | **Status:** IN_REVIEW
+- **Owner:** All | **Depends:** - | **Status:** DONE
 - **Goal:** Review and freeze shared Pydantic v2 schemas and example JSON fixtures so all three members build against identical contracts.
 - **Files:** `contracts/schemas.py`, `contracts/examples/*.json`, `backend/tests/test_contracts.py`, `docs/CONTRACTS.md`
 - **Steps:** Review bootstrap schemas; resolve ADR-006 (`ACCEPT` vs `CT_DOWN`/`NO_NEURO` clear rule) and confirm `POST /incidents/{id}/split`; merge with all 3 approvals.
@@ -63,7 +63,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** Full end-to-end flow works with mock intake, then with real `T04` optimizer; tests pass.
 
 #### T06 — Naive vs greedy vs optimal benchmark
-- **Owner:** Kartikey | **Depends:** T04 | **Status:** IN_PROGRESS
+- **Owner:** Kartikey | **Depends:** T04 | **Status:** DONE
 - **Goal:** Compare naive nearest, greedy, and CP-SAT optimal across 100 random seeded scenarios.
 - **Files:** `sim/run_comparison.py`, `sim/README.md`, `sim/report.md` (generated)
 - **Steps:** Implement deterministic seeded generator; compute objective score, unweighted average time, worst single-victim time, solver runtime, and stale/`UNKNOWN` hospital outcomes.
@@ -134,10 +134,10 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 | T15 | Kartikey | T13 | 30–40 real Delhi hospitals: location and capabilities from public sources | Every entry has source URL and date; unknown stays unknown; live status labelled simulated | IN_PROGRESS |
 | T16 | Kartikey | T13 | OSRM road ETA with cache, haversine fallback, road-jam injection | Works with OSRM switched off | IN_PROGRESS |
 | T17 | Kartikey | T15, T16 | Stress test: 3 crashes, 50 victims, 15 ambulances, silent hospitals; solver time limit with greedy fallback | Report of runtime and quality, including failures | TODO |
-| T18 | Pushpit | T13 | Login and roles (dispatcher, crew, hospital), audit log, rate limit on public intake | Unauthorised actions rejected in tests | TODO |
-| T19 | Pushpit | T13 | Compact SMS fallback with a simulated gateway | Encode/decode tests; payload under 50 bytes | TODO |
-| T20 | Pushpit | T13 | Blood bank and fire/police alerts (test chats only) + event log API for replay | Alerts fire only on defined rules; an incident can be replayed from the log | TODO |
-| T23 | Pushpit | T18 | Deploy, one-command local run, demo reset | Fresh machine setup works; offline demo backup works | TODO |
+| T18 | Pushpit | T13 | Login and roles (dispatcher, crew, hospital), audit log, rate limit on public intake | Unauthorised actions rejected in tests | DONE |
+| T19 | Pushpit | T13 | Compact SMS fallback with a simulated gateway | Encode/decode tests; payload under 50 bytes | DONE |
+| T20 | Pushpit | T13 | Blood bank and fire/police alerts (test chats only) + event log API for replay | Alerts fire only on defined rules; an incident can be replayed from the log | DONE |
+| T23 | Pushpit | T18 | Deploy, one-command local run, demo reset | Fresh machine setup works; offline demo backup works | DONE |
 | T21 | Attishay | T13 | Intake evaluation on 100+ Hinglish/Hindi reports written by the team | Per-field accuracy and failure list published | TODO |
 | T22 | Attishay | T21 | Hinglish voice intake with text/button fallback | Tested with background noise | TODO |
 | T24 | Attishay | T21 | Photo hazard check (fire, smoke, rollover, trapped); non-diagnostic, dispatcher confirms | Tested on licensed or own images; media deleted after use | TODO |
