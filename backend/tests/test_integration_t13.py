@@ -126,5 +126,23 @@ def test_t13_end_to_end_demo_flow_without_external_keys(
             # 6. Audit log recorded shift heartbeat immutably.
             audit = client.get(f"/audit/overrides?hospital_id={locked_hosp}").json()
             assert audit["summary_by_hospital"][locked_hosp]["SHIFT_HEARTBEAT"] == 1
+
+            # 7. First-aid JSON router endpoints return verbatim placeholder or fallback card.
+            fa_list = client.get("/first-aid?tags=head_injury,Head%20Injury,unknown_tag")
+            assert fa_list.status_code == 200
+            fa_body = fa_list.json()
+            assert "head_injury" in fa_body["supported_tags"]
+            assert [c["tag"] for c in fa_body["cards"]] == ["head_injury", "fallback"]
+            assert all(c["is_placeholder"] is True for c in fa_body["cards"])
+
+            fa_one = client.get("/first-aid/severe_bleeding")
+            assert fa_one.status_code == 200
+            assert fa_one.json()["matched"] is True
+            assert fa_one.json()["title"] == "TODO_VERIFIED_TEXT"
+
+            fa_fb = client.get("/first-aid/nonexistent_injury")
+            assert fa_fb.status_code == 200
+            assert fa_fb.json()["matched"] is False
+            assert fa_fb.json()["tag"] == "fallback"
     finally:
         store.close()

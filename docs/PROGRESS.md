@@ -100,4 +100,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
 ### 2026-12-27 — T01 sign-off (Pushpit)
 - **Changed:** Recorded Pushpit's `APPROVED` sign-off in `docs/CONTRACTS.md` (all 3 members now signed off: Kartikey, Attishay delegated, Pushpit), moved `T01` to `IN_REVIEW` in `docs/TASKS.md`, and tightened `backend/tests/test_contracts.py` (strict `ValidationError`, extra forbidden `IntakeReport` keys, ADR-011 fields/heartbeat check, and `first_aid.json` placeholder/source guard). `contracts/schemas.py` and `contracts/examples/*.json` left frozen/untouched.
 - **Left:** Kartikey to review & merge PR into `main` and flip `T01` to `DONE` upon merge (note: post-freeze `GET /first-aid` and Phase 2 routes are in open PRs #12–#16).
+
+### 2026-12-27 — T13 first-aid API glue (Pushpit)
+- **Changed:** Added `GET /first-aid` (supported tags + deduplicated multi-tag lookup) and `GET /first-aid/{injury_tag}` wired directly to `backend/app/ai/first_aid.py` (`T10`); left `data/first_aid.json` untouched with `TODO_VERIFIED_TEXT` placeholders only and kept Pushpit `PENDING` on `T01` per user instruction. Extended `backend/tests/test_integration_t13.py` to verify known and fallback cards.
+- **Left:** Pushpit `T01` approval when ready; human-pasted WHO / Indian Red Cross text in `data/first_aid.json`; live 3× stage demo runs logged in `docs/DEMO.md`; Kartikey to review and merge PR into `main`.
 - **Problems:** None.

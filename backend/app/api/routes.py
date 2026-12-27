@@ -12,6 +12,11 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import JSONResponse
 
 from backend.app.api.ws import LiveConnectionManager, build_live_event
+from backend.app.ai.first_aid import (
+    get_first_aid_card,
+    get_first_aid_cards,
+    list_supported_tags,
+)
 from backend.app.ai.intake import ButtonFallbackInput, extract_intake_from_text
 from backend.app.core.state import OptimizerFn, StateStore, default_optimize
 from pydantic import BaseModel, ConfigDict, Field
@@ -822,6 +827,23 @@ async def inject_chaos(body: ChaosRequest, request: Request) -> dict[str, Any]:
         "hospital": hospital_payload,
         "victim": victim_payload,
     }
+
+
+@router.get("/first-aid")
+def get_first_aid_list(tags: str | None = None) -> dict[str, Any]:
+    """Return supported tags and deduplicated verified cards from `data/first_aid.json`."""
+    tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
+    cards = get_first_aid_cards(tag_list) if tags is not None else []
+    return {
+        "supported_tags": list_supported_tags(),
+        "cards": [c.model_dump(mode="json") for c in cards],
+    }
+
+
+@router.get("/first-aid/{injury_tag}")
+def get_first_aid_by_tag(injury_tag: str) -> dict[str, Any]:
+    """Return verbatim verified protocol card (or safe fallback) from `data/first_aid.json`."""
+    return get_first_aid_card(injury_tag).model_dump(mode="json")
 
 
 @router.websocket("/live")
