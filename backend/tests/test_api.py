@@ -58,7 +58,7 @@ def test_intake_creates_incident_persists_in_sqlite_and_assigns(tmp_path: Path) 
         assert v1["unstable"] is True
         assert v3["priority"] == Priority.YELLOW.value
         assert len(body["assignments"]) == 5
-        assert all("STUB optimizer" in a["reason"] for a in body["assignments"])
+        assert all("CP-SAT" in a["reason"] or "greedy fallback" in a["reason"] for a in body["assignments"])
 
         get_res = client.get(f"/incidents/{inc_id}")
         assert get_res.status_code == 200
@@ -344,18 +344,18 @@ def test_websocket_live_receives_connected_and_intake_events(tmp_path: Path) -> 
     store.close()
 
 
-def test_split_and_chaos_deferred_to_t07(tmp_path: Path) -> None:
+def test_split_and_chaos_active_after_t07(tmp_path: Path) -> None:
     store = _make_store(tmp_path)
     app = create_app(state_store=store)
     with TestClient(app) as client:
-        split_res = client.post("/incidents/MCI-104/split", json={"victim_ids": ["V1"]})
+        split_res = client.post("/incidents/NOPE/split", json={"victim_ids": ["V1"]})
         chaos_res = client.post(
             "/chaos",
-            json={"event_type": "ROAD_JAM", "incident_id": "MCI-104", "hospital_id": "SIM-H01"},
+            json={"event_type": "ROAD_JAM", "incident_id": "NOPE", "hospital_id": "SIM-H01"},
         )
     store.close()
-    assert split_res.status_code == 501
-    assert chaos_res.status_code == 501
+    assert split_res.status_code == 404
+    assert chaos_res.status_code == 404
 
 
 def test_not_found_errors(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-"""SQLite state store and temporary hospital overrides (T05).
+"""SQLite state store, temporary hospital overrides, dedup, split, and road jams (T05, T07).
 
 Owner: Pushpit.
 Rules:
@@ -8,13 +8,13 @@ Rules:
   * `ct_down` and `no_neuro` persist until an explicit reset (`clear_hospital_override`).
 - Silent hospitals are marked `UNKNOWN` (never `FULL`).
 - `ARRIVED` assignments are never rerouted.
-- Uses clearly labelled temporary triage/optimizer stubs until Kartikey merges T03/T04.
+- Never add up victim counts from different callers; keep max and flag conflicts (Rule 9).
+- Uses real `T03` (`backend.app.core.triage`) and `T04` (`backend.app.core.optimizer`).
 """
 
 from __future__ import annotations
 
 import json
-import math
 import os
 import sqlite3
 import threading
@@ -22,12 +22,15 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable
 
+from backend.app.core.dedup import find_matching_incident, merge_report_into_incident
+from backend.app.core.optimizer import optimize as default_optimize
+from backend.app.core.optimizer import optimize_incident
+from backend.app.core.triage import apply_triage_update, triage_observation, triage_victim
 from contracts.schemas import (
     Ambulance,
     AmbulanceStatusRequest,
-    AmbulanceType,
     Assignment,
     AssignmentStatus,
     ERLoad,
@@ -40,35 +43,17 @@ from contracts.schemas import (
     IntakeReport,
     LiveEvent,
     NeuroMode,
-    Priority,
+    SplitIncidentRequest,
     TriageSource,
     TriageUpdateRequest,
     Victim,
-    VictimObservation,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_HOSPITALS_PATH = REPO_ROOT / "data" / "hospitals.json"
 DEFAULT_AMBULANCES_PATH = REPO_ROOT / "data" / "ambulances.json"
-
-_INJURY_CAPABILITY_MAP: dict[str, tuple[str, ...]] = {
-    "head_injury": ("trauma", "ct", "neuro"),
-    "severe_bleeding": ("trauma",),
-    "unconscious_breathing": ("trauma", "ct"),
-    "not_breathing": ("trauma", "icu"),
-    "suspected_spine_injury": ("trauma", "ct", "ortho"),
-    "limb_fracture": ("trauma", "ortho"),
-    "burn": ("trauma", "burns"),
-    "minor_cut": (),
-}
-
-_PRIORITY_RANK: dict[Priority, int] = {
-    Priority.RED: 0,
-    Priority.YELLOW: 1,
-    Priority.GREEN: 2,
-    Priority.BLACK: 3,
-}
-
+_GLOBAL_JAM_INCIDENT_KEY = "*"
+# Kept aligned with `backend.app.core.routing` defaults (checked by test_routing.py).
 _AVG_CITY_SPEED_KMH = 30.0
 _EARTH_RADIUS_KM = 6371.0
 
@@ -106,6 +91,8 @@ class RuntimeConfig:
     als_max_extra_wait_min: float = 8.0
     route_lock_min: float = 5.0
     stabilize_transfer_penalty_min: float = 4.0
+    dedup_radius_m: float = 250.0
+    dedup_window_sec: float = 120.0
 
     @classmethod
     def from_env(cls) -> RuntimeConfig:
@@ -120,6 +107,8 @@ class RuntimeConfig:
             als_max_extra_wait_min=_env_float("ALS_MAX_EXTRA_WAIT_MIN", 8.0),
             route_lock_min=_env_float("ROUTE_LOCK_MIN", 5.0),
             stabilize_transfer_penalty_min=_env_float("STABILIZE_TRANSFER_PENALTY_MIN", 4.0),
+            dedup_radius_m=_env_float("DEDUP_RADIUS_M", 250.0),
+            dedup_window_sec=_env_float("DEDUP_WINDOW_SEC", 120.0),
         )
 
 
@@ -181,368 +170,14 @@ def _parse_sqlite_path(database_url: str) -> str:
     raise ValueError(f"Unsupported DATABASE_URL (expected sqlite://): {database_url}")
 
 
-def _required_capabilities_for_tags(injury_tags: Sequence[str]) -> list[str]:
-    caps: list[str] = []
-    seen: set[str] = set()
-    for raw_tag in injury_tags:
-        tag = raw_tag.strip().lower().replace(" ", "_").replace("-", "_")
-        mapped = _INJURY_CAPABILITY_MAP.get(tag, ("trauma",))
-        for cap in mapped:
-            if cap not in seen:
-                seen.add(cap)
-                caps.append(cap)
-    return caps
-
-
-def _stub_triage_victim(
-    *,
-    victim_id: str,
-    injury_tags: list[str],
-    triage_source: TriageSource,
-    can_walk: bool | None = None,
-    breathing_after_airway: bool | None = None,
-    resp_rate: int | None = None,
-    radial_pulse_present: bool | None = None,
-    cap_refill_gt_2s: bool | None = None,
-    obeys_commands: bool | None = None,
-    airway_compromised: bool | None = None,
-    uncontrolled_bleeding: bool | None = None,
-    unresponsive: bool | None = None,
-    abnormal_breathing: bool | None = None,
-    heavy_bleeding: bool | None = None,
-) -> Victim:
-    """TEMPORARY STUB until Kartikey merges T03 (`backend/app/core/triage.py`).
-
-    Follows safety rules conservatively:
-    - Missing START inputs never count as normal (bystander unknown -> at least YELLOW).
-    - Only PARAMEDIC with `breathing_after_airway is False` returns BLACK.
-    - Bystander always sets `provisional=True`; paramedic sets `provisional=False`.
-    """
-    unstable = bool(airway_compromised is True or uncontrolled_bleeding is True)
-    effective_obeys = False if unresponsive is True else obeys_commands
-    effective_bleeding = True if heavy_bleeding is True else uncontrolled_bleeding
-
-    if triage_source == TriageSource.PARAMEDIC:
-        provisional = False
-        if can_walk is True and not unstable:
-            priority = Priority.GREEN
-        elif breathing_after_airway is False:
-            priority = Priority.BLACK
-        elif (
-            unstable
-            or (resp_rate is not None and resp_rate > 30)
-            or radial_pulse_present is False
-            or cap_refill_gt_2s is True
-            or effective_obeys is False
-            or abnormal_breathing is True
-            or heavy_bleeding is True
-        ):
-            priority = Priority.RED
-        else:
-            priority = Priority.YELLOW
-    else:
-        provisional = True
-        if (
-            unstable
-            or unresponsive is True
-            or abnormal_breathing is True
-            or effective_bleeding is True
-            or effective_obeys is False
-            or (resp_rate is not None and resp_rate > 30)
-            or radial_pulse_present is False
-            or cap_refill_gt_2s is True
-        ):
-            priority = Priority.RED
-        elif can_walk is True:
-            priority = Priority.GREEN
-        else:
-            priority = Priority.YELLOW
-
-    return Victim(
-        id=victim_id,
-        priority=priority,
-        provisional=provisional,
-        unstable=unstable,
-        injury_tags=list(injury_tags),
-        required_capabilities=_required_capabilities_for_tags(injury_tags),
-        can_walk=can_walk,
-        breathing_after_airway=breathing_after_airway,
-        resp_rate=resp_rate,
-        radial_pulse_present=radial_pulse_present,
-        cap_refill_gt_2s=cap_refill_gt_2s,
-        obeys_commands=effective_obeys,
-        airway_compromised=airway_compromised,
-        uncontrolled_bleeding=effective_bleeding,
-        triage_source=triage_source,
-    )
-
-
-def _victim_from_observation(victim_id: str, obs: VictimObservation) -> Victim:
-    return _stub_triage_victim(
-        victim_id=victim_id,
-        injury_tags=obs.injury_tags,
-        triage_source=TriageSource.BYSTANDER,
-        can_walk=obs.can_walk,
-        airway_compromised=obs.airway_compromised,
-        uncontrolled_bleeding=obs.uncontrolled_bleeding,
-        unresponsive=obs.unresponsive,
-        abnormal_breathing=obs.abnormal_breathing,
-        heavy_bleeding=obs.heavy_bleeding,
-    )
-
-
-def _haversine_minutes(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
-    phi1 = math.radians(lat1)
-    phi2 = math.radians(lat2)
-    dphi = math.radians(lat2 - lat1)
-    dlambda = math.radians(lng2 - lng1)
-    a = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2.0) ** 2
-    distance_km = 2.0 * _EARTH_RADIUS_KM * math.asin(min(1.0, math.sqrt(a)))
-    return round(max(1.0, (distance_km / _AVG_CITY_SPEED_KMH) * 60.0), 2)
-
-
-def _hospital_meets_capabilities(hospital: Hospital, required_caps: Sequence[str]) -> bool:
-    cap_set = set(hospital.capabilities)
-    for cap in required_caps:
-        if cap == "ct" and not hospital.ct_available:
-            return False
-        if cap not in cap_set:
-            return False
-    return True
-
-
-def _is_head_injury(victim: Victim) -> bool:
-    return "head_injury" in {t.strip().lower() for t in victim.injury_tags}
-
-
-def _compute_queue_penalty(
-    hospital: Hospital,
-    victim: Victim,
-    assigned_total: int,
-    assigned_head: int,
-    config: RuntimeConfig,
-) -> float:
-    """Queue penalty heuristic (ADR-003): 20 min per overflow bay and extra head-injury victim."""
-    projected_total = assigned_total + 1
-    bay_overflow = max(0, projected_total - hospital.free_resus_bays)
-    queue_min = bay_overflow * config.queue_penalty_min
-    if _is_head_injury(victim) and assigned_head >= 1:
-        queue_min += assigned_head * config.queue_penalty_min
-    return queue_min
-
-
-def _choose_ambulance(
-    incident: Incident,
-    ambulances: list[Ambulance],
-    amb_available_min: dict[str, float],
-    amb_trips: dict[str, int],
-    victim: Victim,
-    config: RuntimeConfig,
-) -> tuple[Ambulance, float, int]:
-    """Select ambulance honoring ALS/BLS 8-minute rule and multi-trip availability."""
-    candidates: list[tuple[Ambulance, float, int]] = []
-    for amb in ambulances:
-        wait_min = amb_available_min.get(amb.id, 0.0)
-        drive_to_scene = _haversine_minutes(amb.lat, amb.lng, incident.lat, incident.lng)
-        eta_scene = round(wait_min + drive_to_scene, 2)
-        trip_number = amb_trips.get(amb.id, 0) + 1
-        candidates.append((amb, eta_scene, trip_number))
-
-    prefer_als = victim.priority == Priority.RED or victim.unstable
-    if prefer_als:
-        als_candidates = [c for c in candidates if c[0].type == AmbulanceType.ALS]
-        if als_candidates:
-            best_overall = min(candidates, key=lambda c: c[1])
-            best_als = min(als_candidates, key=lambda c: c[1])
-            if best_als[1] - best_overall[1] <= config.als_max_extra_wait_min:
-                return best_als
-
-    return min(candidates, key=lambda c: (c[1], 0 if c[0].type == AmbulanceType.ALS else 1, c[0].id))
-
-
-def stub_optimize(
-    incident: Incident,
-    hospitals: list[Hospital],
-    ambulances: list[Ambulance],
-    existing_assignments: list[Assignment],
-    config: RuntimeConfig,
-    force_reevaluate_victims: set[str],
-) -> list[Assignment]:
-    """TEMPORARY STUB optimizer until Kartikey merges T04 (`backend/app/core/optimizer.py`).
-
-    Respects capability filtering (including CT_DOWN / NO_NEURO scoping), Rule 5 (UNSTABLE
-    overrides DIVERT), Rule 6 (UNKNOWN penalty + `call_hospital`), Rule 7 (multi-trip),
-    Rule 8 (>5 min hysteresis; `ARRIVED` never rerouted), ALS/BLS 8-min rule, and PM-RAHAT
-    tie-breaking only.
-    """
-    if not hospitals or not ambulances:
-        return [a for a in existing_assignments if a.status == AssignmentStatus.ARRIVED]
-
-    hospital_by_id = {h.id: h for h in hospitals}
-    ambulance_by_id = {a.id: a for a in ambulances}
-    existing_by_victim = {a.victim_id: a for a in existing_assignments}
-
-    results_by_victim: dict[str, Assignment] = {}
-    assigned_total: dict[str, int] = {h.id: 0 for h in hospitals}
-    assigned_head: dict[str, int] = {h.id: 0 for h in hospitals}
-    amb_available_min: dict[str, float] = {a.id: 0.0 for a in ambulances}
-    amb_trips: dict[str, int] = {a.id: 0 for a in ambulances}
-
-    victim_by_id = {v.id: v for v in incident.victims}
-
-    # 1. Lock ARRIVED assignments first (never rerouted).
-    for existing in existing_assignments:
-        if existing.status == AssignmentStatus.ARRIVED:
-            results_by_victim[existing.victim_id] = existing.model_copy(deep=True)
-            if existing.hospital_id in assigned_total:
-                assigned_total[existing.hospital_id] += 1
-                v = victim_by_id.get(existing.victim_id)
-                if v and _is_head_injury(v):
-                    assigned_head[existing.hospital_id] += 1
-            amb_trips[existing.ambulance_id] = max(
-                amb_trips.get(existing.ambulance_id, 0), existing.trip_number
-            )
-
-    # 2. Assign remaining victims in severity order (RED + unstable first; skip BLACK transport).
-    pending_victims = sorted(
-        [
-            v
-            for v in incident.victims
-            if v.id not in results_by_victim and v.priority != Priority.BLACK
-        ],
-        key=lambda v: (_PRIORITY_RANK[v.priority], 0 if v.unstable else 1, v.id),
-    )
-
-    for victim in pending_victims:
-        existing = existing_by_victim.get(victim.id)
-        amb, eta_scene, trip_number = _choose_ambulance(
-            incident, ambulances, amb_available_min, amb_trips, victim, config
-        )
-
-        # Keep existing ambulance if already en route or assigned and still present.
-        if (
-            existing is not None
-            and existing.status != AssignmentStatus.ASSIGNED
-            and existing.ambulance_id in ambulance_by_id
-        ):
-            amb = ambulance_by_id[existing.ambulance_id]
-            eta_scene = existing.eta_scene_min
-            trip_number = existing.trip_number
-
-        capable = [h for h in hospitals if _hospital_meets_capabilities(h, victim.required_capabilities)]
-        if not capable:
-            # Rule 5 safety net: never silently leave an unstable victim with zero destination.
-            if victim.unstable:
-                capable = list(hospitals)
-            else:
-                continue
-
-        # Rule 5: DIVERT is advisory for UNSTABLE; prefer non-DIVERT when available for stable.
-        if not victim.unstable:
-            non_divert = [h for h in capable if h.status != HospitalStatus.DIVERT]
-            pool = non_divert if non_divert else capable
-        else:
-            pool = capable
-
-        def score_hospital(hospital: Hospital) -> tuple[float, float, int, str, float, float]:
-            drive_min = _haversine_minutes(incident.lat, incident.lng, hospital.lat, hospital.lng)
-            queue_min = _compute_queue_penalty(
-                hospital,
-                victim,
-                assigned_total[hospital.id],
-                assigned_head[hospital.id],
-                config,
-            )
-            unknown_pen = (
-                config.unknown_hospital_penalty_min
-                if hospital.status == HospitalStatus.UNKNOWN
-                else 0.0
-            )
-            divert_pen = (
-                config.queue_penalty_min
-                if hospital.status == HospitalStatus.DIVERT and not victim.unstable
-                else 0.0
-            )
-            total_min = round(eta_scene + config.loading_time_min + drive_min + queue_min, 2)
-            effective_score = round(total_min + unknown_pen + divert_pen, 2)
-            # PM-RAHAT designated flag breaks ties ONLY after capability and effective score.
-            return (
-                effective_score,
-                total_min,
-                0 if hospital.designated else 1,
-                hospital.id,
-                drive_min,
-                queue_min,
-            )
-
-        ranked = sorted(((h, score_hospital(h)) for h in pool), key=lambda pair: pair[1])
-        best_hospital, best_score = ranked[0]
-        chosen_hospital = best_hospital
-        chosen_score = best_score
-        hysteresis_kept = False
-
-        # Rule 8: Keep existing hospital unless capability lost, deteriorated, or >5 min saved.
-        if existing is not None and victim.id not in force_reevaluate_victims:
-            prev_hospital = hospital_by_id.get(existing.hospital_id)
-            if (
-                prev_hospital is not None
-                and prev_hospital in pool
-                and _hospital_meets_capabilities(prev_hospital, victim.required_capabilities)
-            ):
-                prev_score = score_hospital(prev_hospital)
-                saving = prev_score[0] - best_score[0]
-                if saving <= config.reroute_min_saving_min:
-                    chosen_hospital = prev_hospital
-                    chosen_score = prev_score
-                    hysteresis_kept = True
-
-        _, total_min, _, _, drive_min, queue_min = chosen_score
-        call_hospital = chosen_hospital.status == HospitalStatus.UNKNOWN
-        reasons = [
-            "STUB optimizer (until T04)",
-            f"caps={victim.required_capabilities or ['any']}",
-        ]
-        if chosen_hospital.designated:
-            reasons.append("PM-RAHAT tie-breaker")
-        if victim.unstable and chosen_hospital.status == HospitalStatus.DIVERT:
-            reasons.append("UNSTABLE overrides DIVERT (advisory)")
-        if call_hospital:
-            reasons.append("UNKNOWN hospital — call hospital")
-        if trip_number > 1:
-            reasons.append(f"trip #{trip_number}")
-        if hysteresis_kept:
-            reasons.append(f"kept (saving <= {config.reroute_min_saving_min:g} min)")
-
-        status = (
-            existing.status
-            if existing is not None and existing.status != AssignmentStatus.ARRIVED
-            else AssignmentStatus.ASSIGNED
-        )
-        results_by_victim[victim.id] = Assignment(
-            victim_id=victim.id,
-            ambulance_id=amb.id,
-            hospital_id=chosen_hospital.id,
-            eta_scene_min=eta_scene,
-            drive_min=drive_min,
-            queue_min=queue_min,
-            total_min=total_min,
-            reason="; ".join(reasons),
-            trip_number=trip_number,
-            status=status,
-            call_hospital=call_hospital,
-            loading_min=config.loading_time_min,
-        )
-        assigned_total[chosen_hospital.id] += 1
-        if _is_head_injury(victim):
-            assigned_head[chosen_hospital.id] += 1
-        amb_trips[amb.id] = max(amb_trips.get(amb.id, 0), trip_number)
-        amb_available_min[amb.id] = max(
-            amb_available_min.get(amb.id, 0.0),
-            round(eta_scene + config.loading_time_min + drive_min * 2.0, 2),
-        )
-
-    ordered = [results_by_victim[v.id] for v in incident.victims if v.id in results_by_victim]
-    return ordered
+def _next_unique_victim_id(incident_id: str, existing_ids: set[str], start_index: int) -> str:
+    idx = start_index
+    while True:
+        candidate = f"{incident_id}-V{idx}"
+        if candidate not in existing_ids:
+            existing_ids.add(candidate)
+            return candidate
+        idx += 1
 
 
 class StateStore:
@@ -630,6 +265,13 @@ class StateStore:
                     payload_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS road_jams (
+                    incident_id TEXT NOT NULL,
+                    hospital_id TEXT NOT NULL,
+                    extra_min REAL NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (incident_id, hospital_id)
+                );
                 CREATE TABLE IF NOT EXISTS ambulances (
                     id TEXT PRIMARY KEY,
                     payload_json TEXT NOT NULL,
@@ -648,7 +290,6 @@ class StateStore:
                 );
                 """
             )
-            self._conn.commit()
             # Backwards-compatible column migration for pre-ADR-011 SQLite DB files.
             existing_cols = {
                 row["name"]
@@ -679,8 +320,7 @@ class StateStore:
                 )
             self._conn.commit()
 
-
-    # --- Event Log ---
+    # --- Event Log & Audit Log ---
 
     def record_event(self, event: LiveEvent) -> None:
         with self._lock:
@@ -689,7 +329,6 @@ class StateStore:
                 (event.model_dump_json(), event.timestamp.isoformat()),
             )
             self._conn.commit()
-
 
     def list_events(self, incident_id: str | None = None) -> list[LiveEvent]:
         with self._lock:
@@ -770,6 +409,80 @@ class StateStore:
             hid = row["hospital_id"]
             summary.setdefault(hid, {})[row["action"]] = int(row["cnt"])
         return summary
+
+    # --- Road Jam Overrides (T07 Chaos) ---
+
+    def set_road_jam(
+        self,
+        hospital_id: str,
+        extra_min: float,
+        *,
+        incident_id: str | None = None,
+    ) -> None:
+        """Persist a simulated road-jam delay for a hospital (optionally scoped to an incident)."""
+        if hospital_id not in self._seed_hospitals:
+            raise KeyError(f"Hospital '{hospital_id}' not found.")
+        if extra_min < 0:
+            raise ValueError("road_jam_extra_min must be >= 0.")
+
+        inc_key = incident_id if incident_id is not None else _GLOBAL_JAM_INCIDENT_KEY
+        now_iso = utc_now().isoformat()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO road_jams (incident_id, hospital_id, extra_min, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(incident_id, hospital_id) DO UPDATE SET
+                    extra_min=excluded.extra_min,
+                    updated_at=excluded.updated_at
+                """,
+                (inc_key, hospital_id, float(extra_min), now_iso),
+            )
+            self._conn.commit()
+
+    def clear_road_jam(
+        self,
+        hospital_id: str,
+        *,
+        incident_id: str | None = None,
+    ) -> None:
+        inc_key = incident_id if incident_id is not None else _GLOBAL_JAM_INCIDENT_KEY
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM road_jams WHERE incident_id = ? AND hospital_id = ?",
+                (inc_key, hospital_id),
+            )
+            self._conn.commit()
+
+    def get_road_jam_overrides(self, incident_id: str) -> dict[str | tuple[str, str], float]:
+        """Return `JamOverrideMap` matching `routing.py` precedence (incident pair > global)."""
+        overrides: dict[str | tuple[str, str], float] = {}
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT incident_id, hospital_id, extra_min FROM road_jams WHERE incident_id IN (?, ?)",
+                (_GLOBAL_JAM_INCIDENT_KEY, incident_id),
+            ).fetchall()
+        for row in rows:
+            if row["incident_id"] == _GLOBAL_JAM_INCIDENT_KEY:
+                overrides[row["hospital_id"]] = float(row["extra_min"])
+            else:
+                overrides[(row["incident_id"], row["hospital_id"])] = float(row["extra_min"])
+        return overrides
+
+    def list_road_jams(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT incident_id, hospital_id, extra_min, updated_at FROM road_jams ORDER BY updated_at DESC"
+            ).fetchall()
+        return [
+            {
+                "incident_id": None if row["incident_id"] == _GLOBAL_JAM_INCIDENT_KEY else row["incident_id"],
+                "hospital_id": row["hospital_id"],
+                "extra_min": float(row["extra_min"]),
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
 
     # --- Hospitals & Temporary Overrides (ADR-006 Option b) ---
 
@@ -872,7 +585,6 @@ class StateStore:
                 ),
             )
             self._conn.commit()
-
         return saved
 
     def _apply_override(self, seed: Hospital, ov: HospitalOverride) -> Hospital:
@@ -1140,6 +852,12 @@ class StateStore:
                     unknown_at=None if "unknown" in to_clear else cur.unknown_at,
                     last_incident_id=cur.last_incident_id,
                     last_note="explicit_reset",
+                    er_load=ERLoad.GREEN.value if "no_bay" in to_clear else cur.er_load,
+                    neuro_mode=None if "no_neuro" in to_clear else cur.neuro_mode,
+                    free_resus_bays_override=(
+                        None if fields is None else cur.free_resus_bays_override
+                    ),
+                    shift_updated_at=cur.shift_updated_at,
                 )
             )
             return self._apply_override(seed, ov), ov
@@ -1237,10 +955,9 @@ class StateStore:
                     (updated_assignment.model_dump_json(), now_iso, updated_assignment.victim_id),
                 )
             self._conn.commit()
-
             return updated_amb, updated_assignment
 
-    # --- Incidents, Victims & Assignments ---
+    # --- Incidents, Dedup, Split, Victims & Assignments ---
 
     def create_incident_from_intake(
         self,
@@ -1248,21 +965,26 @@ class StateStore:
         *,
         incident_id: str | None = None,
     ) -> Incident:
-        """Persist a new Incident and provisional Victims from an IntakeReport."""
+        """Persist a new Incident and provisional Victims triaged by `T03`."""
         inc_id = incident_id or f"INC-{uuid.uuid4().hex[:8].upper()}"
         victims: list[Victim] = []
+        used_ids: set[str] = set()
 
         for idx, obs in enumerate(report.observations, start=1):
             local_label = obs.label.strip() if obs.label.strip() else f"V{idx}"
             vid = f"{inc_id}-{local_label}"
-            victims.append(_victim_from_observation(vid, obs))
+            if vid in used_ids:
+                vid = _next_unique_victim_id(inc_id, used_ids, idx)
+            else:
+                used_ids.add(vid)
+            victims.append(triage_observation(vid, obs))
 
         # Ensure victim list matches reported victim_count with safe unknown-vital defaults.
         next_idx = len(victims) + 1
         while len(victims) < report.victim_count:
-            vid = f"{inc_id}-V{next_idx}"
+            vid = _next_unique_victim_id(inc_id, used_ids, next_idx)
             victims.append(
-                _stub_triage_victim(
+                triage_victim(
                     victim_id=vid,
                     injury_tags=[],
                     triage_source=TriageSource.BYSTANDER,
@@ -1297,8 +1019,160 @@ class StateStore:
                     (victim.id, incident.id, victim.model_dump_json(), now_iso),
                 )
             self._conn.commit()
-
         return incident
+
+    def ingest_intake(
+        self,
+        report: IntakeReport,
+        *,
+        incident_id: str | None = None,
+    ) -> tuple[Incident, bool]:
+        """Ingest an IntakeReport with carriageway-aware deduplication (Rule 9).
+
+        Returns `(incident, merged)`:
+        - `merged=False`: created a brand new incident.
+        - `merged=True`: merged into closest matching active incident using `max`
+          victim count (never summing) and flagging `count_conflict`.
+        """
+        with self._lock:
+            if incident_id is None:
+                active = [
+                    inc
+                    for inc in self.list_incidents()
+                    if inc.status in {IncidentStatus.OPEN, IncidentStatus.ACTIVE}
+                ]
+                match = find_matching_incident(
+                    active,
+                    report,
+                    radius_m=self.config.dedup_radius_m,
+                    time_window_min=self.config.dedup_window_sec / 60.0,
+                )
+            else:
+                match = None
+
+            if match is None:
+                return self.create_incident_from_intake(report, incident_id=incident_id), False
+
+            merged = merge_report_into_incident(match, report)
+            victims = list(merged.victims)
+            used_ids = {v.id for v in victims}
+            added_victims: list[Victim] = []
+
+            # Add provisional unknown-vital placeholders only when max count increased.
+            next_idx = len(victims) + 1
+            while len(victims) < merged.victim_count:
+                vid = _next_unique_victim_id(merged.id, used_ids, next_idx)
+                new_victim = triage_victim(
+                    victim_id=vid,
+                    injury_tags=[],
+                    triage_source=TriageSource.BYSTANDER,
+                )
+                victims.append(new_victim)
+                added_victims.append(new_victim)
+                next_idx += 1
+
+            updated_incident = merged.model_copy(update={"victims": victims})
+            now_iso = utc_now().isoformat()
+            self._conn.execute(
+                "UPDATE incidents SET payload_json = ?, updated_at = ? WHERE id = ?",
+                (updated_incident.model_dump_json(), now_iso, updated_incident.id),
+            )
+            for v in added_victims:
+                self._conn.execute(
+                    "INSERT INTO victims (id, incident_id, payload_json, updated_at) VALUES (?, ?, ?, ?)",
+                    (v.id, updated_incident.id, v.model_dump_json(), now_iso),
+                )
+            self._conn.commit()
+            return updated_incident, True
+
+    def split_incident(
+        self,
+        incident_id: str,
+        req: SplitIncidentRequest,
+    ) -> tuple[Incident, Incident, list[str]]:
+        """Dispatcher SPLIT (Rule 9): move selected victims into a new child incident."""
+        with self._lock:
+            parent = self.get_incident(incident_id)
+            parent_victim_ids = {v.id for v in parent.victims}
+
+            moved_ids: list[str] = []
+            seen: set[str] = set()
+            for vid in req.victim_ids:
+                if vid not in seen:
+                    seen.add(vid)
+                    moved_ids.append(vid)
+
+            missing = [vid for vid in moved_ids if vid not in parent_victim_ids]
+            if missing:
+                raise ValueError(
+                    f"Victims not found in incident '{incident_id}': {', '.join(missing)}"
+                )
+
+            moved_set = set(moved_ids)
+            moved_victims = [v for v in parent.victims if v.id in moved_set]
+            remaining_victims = [v for v in parent.victims if v.id not in moved_set]
+            if not remaining_victims:
+                raise ValueError(
+                    "Cannot split all victims out of an incident; at least 1 victim must remain."
+                )
+
+            child_id = f"INC-{uuid.uuid4().hex[:8].upper()}"
+            now_iso = utc_now().isoformat()
+            child = Incident(
+                id=child_id,
+                lat=req.lat if req.lat is not None else parent.lat,
+                lng=req.lng if req.lng is not None else parent.lng,
+                reported_at=parent.reported_at,
+                victim_count=len(moved_victims),
+                victims=moved_victims,
+                hazards=list(parent.hazards),
+                confidence=parent.confidence,
+                status=IncidentStatus.ACTIVE,
+                report_count=1,
+                count_conflict=False,
+                parent_incident_id=parent.id,
+                direction=parent.direction,
+            )
+            updated_parent = parent.model_copy(
+                update={
+                    "victims": remaining_victims,
+                    "victim_count": len(remaining_victims),
+                    "count_conflict": False,
+                }
+            )
+
+            self._conn.execute(
+                "UPDATE incidents SET payload_json = ?, updated_at = ? WHERE id = ?",
+                (updated_parent.model_dump_json(), now_iso, updated_parent.id),
+            )
+            self._conn.execute(
+                "INSERT INTO incidents (id, payload_json, updated_at) VALUES (?, ?, ?)",
+                (child.id, child.model_dump_json(), now_iso),
+            )
+            for vid in moved_ids:
+                self._conn.execute(
+                    "UPDATE victims SET incident_id = ?, updated_at = ? WHERE id = ?",
+                    (child.id, now_iso, vid),
+                )
+                row = self._conn.execute(
+                    "SELECT payload_json FROM assignments WHERE victim_id = ?",
+                    (vid,),
+                ).fetchone()
+                if row is not None:
+                    assignment = Assignment.model_validate_json(row["payload_json"])
+                    if assignment.status == AssignmentStatus.ARRIVED:
+                        # Keep ARRIVED history locked on the child incident.
+                        self._conn.execute(
+                            "UPDATE assignments SET incident_id = ?, updated_at = ? WHERE victim_id = ?",
+                            (child.id, now_iso, vid),
+                        )
+                    else:
+                        self._conn.execute(
+                            "DELETE FROM assignments WHERE victim_id = ?",
+                            (vid,),
+                        )
+            self._conn.commit()
+            return updated_parent, child, moved_ids
 
     def list_incidents(self) -> list[Incident]:
         with self._lock:
@@ -1316,6 +1190,17 @@ class StateStore:
         if row is None:
             raise KeyError(f"Incident '{incident_id}' not found.")
         return Incident.model_validate_json(row["payload_json"])
+
+    def get_victim(self, victim_id: str) -> tuple[Victim, str]:
+        """Return `(victim, incident_id)` or raise `KeyError`."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT incident_id, payload_json FROM victims WHERE id = ?",
+                (victim_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"Victim '{victim_id}' not found.")
+        return Victim.model_validate_json(row["payload_json"]), row["incident_id"]
 
     def get_assignments(self, incident_id: str) -> list[Assignment]:
         with self._lock:
@@ -1339,13 +1224,12 @@ class StateStore:
                 )
             self._conn.commit()
 
-
     def update_victim_triage(
         self,
         victim_id: str,
         req: TriageUpdateRequest,
     ) -> tuple[Victim, Incident]:
-        """Update victim START vitals and recompute priority via triage stub (PARAMEDIC overrides)."""
+        """Update victim START vitals and recompute priority via `T03` (`apply_triage_update`)."""
         with self._lock:
             row = self._conn.execute(
                 "SELECT incident_id, payload_json FROM victims WHERE id = ?",
@@ -1357,42 +1241,7 @@ class StateStore:
             existing = Victim.model_validate_json(row["payload_json"])
             incident = self.get_incident(incident_id)
 
-            tags = req.injury_tags if req.injury_tags is not None else existing.injury_tags
-            updated = _stub_triage_victim(
-                victim_id=existing.id,
-                injury_tags=tags,
-                triage_source=req.triage_source,
-                can_walk=req.can_walk if req.can_walk is not None else existing.can_walk,
-                breathing_after_airway=(
-                    req.breathing_after_airway
-                    if req.breathing_after_airway is not None
-                    else existing.breathing_after_airway
-                ),
-                resp_rate=req.resp_rate if req.resp_rate is not None else existing.resp_rate,
-                radial_pulse_present=(
-                    req.radial_pulse_present
-                    if req.radial_pulse_present is not None
-                    else existing.radial_pulse_present
-                ),
-                cap_refill_gt_2s=(
-                    req.cap_refill_gt_2s
-                    if req.cap_refill_gt_2s is not None
-                    else existing.cap_refill_gt_2s
-                ),
-                obeys_commands=(
-                    req.obeys_commands if req.obeys_commands is not None else existing.obeys_commands
-                ),
-                airway_compromised=(
-                    req.airway_compromised
-                    if req.airway_compromised is not None
-                    else existing.airway_compromised
-                ),
-                uncontrolled_bleeding=(
-                    req.uncontrolled_bleeding
-                    if req.uncontrolled_bleeding is not None
-                    else existing.uncontrolled_bleeding
-                ),
-            )
+            updated = apply_triage_update(existing, req)
             updated_victims = [updated if v.id == victim_id else v for v in incident.victims]
             updated_incident = incident.model_copy(update={"victims": updated_victims})
             now_iso = utc_now().isoformat()
@@ -1406,7 +1255,6 @@ class StateStore:
                 (updated_incident.model_dump_json(), now_iso, incident_id),
             )
             self._conn.commit()
-
             return updated, updated_incident
 
     def reoptimize_incident(
@@ -1416,23 +1264,36 @@ class StateStore:
         optimizer_fn: OptimizerFn | None = None,
         force_reevaluate_victims: set[str] | None = None,
     ) -> tuple[Incident, list[Assignment], list[str]]:
-        """Run optimizer (stub until T04) and return `(incident, new_assignments, rerouted_victims)`."""
-        fn = optimizer_fn or stub_optimize
+        """Run `T04` CP-SAT optimizer (with persisted road-jam overrides) and save assignments."""
         with self._lock:
             incident = self.get_incident(incident_id)
             hospitals = self.list_hospitals()
             ambulances = self.list_ambulances()
             previous = self.get_assignments(incident_id)
             prev_by_victim = {a.victim_id: a.hospital_id for a in previous}
+            force = force_reevaluate_victims or set()
 
-            new_assignments = fn(
-                incident,
-                hospitals,
-                ambulances,
-                previous,
-                self.config,
-                force_reevaluate_victims or set(),
-            )
+            if optimizer_fn is None or optimizer_fn is default_optimize:
+                jams = self.get_road_jam_overrides(incident_id)
+                new_assignments = optimize_incident(
+                    incident=incident,
+                    hospitals=hospitals,
+                    ambulances=ambulances,
+                    existing_assignments=previous,
+                    config=self.config,
+                    force_reevaluate_victims=force,
+                    road_jam_extra_min=jams or None,
+                )
+            else:
+                new_assignments = optimizer_fn(
+                    incident,
+                    hospitals,
+                    ambulances,
+                    previous,
+                    self.config,
+                    force,
+                )
+
             rerouted = [
                 a.victim_id
                 for a in new_assignments

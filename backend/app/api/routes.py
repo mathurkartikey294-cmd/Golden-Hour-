@@ -1,7 +1,6 @@
-"""FastAPI REST & WebSocket routes (T05).
+"""FastAPI REST & WebSocket routes (T05, T07).
 
-Owner: Pushpit (`T05`, `T07`).
-Note: `POST /incidents/{id}/split` and `POST /chaos` return 501 until T07 (held for T04 merge).
+Owner: Pushpit.
 """
 
 from __future__ import annotations
@@ -10,20 +9,26 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
+from fastapi.responses import JSONResponse
 
 from backend.app.api.ws import LiveConnectionManager, build_live_event
-from backend.app.core.state import OptimizerFn, StateStore, stub_optimize
+from backend.app.core.state import OptimizerFn, StateStore, default_optimize
 from contracts.schemas import (
     AmbulanceStatusRequest,
+    ChaosEventType,
     ChaosRequest,
     HospitalHeartbeatRequest,
     HospitalRespondAction,
     HospitalRespondRequest,
+    IncidentStatus,
     IntakeReport,
     Priority,
     SplitIncidentRequest,
+    TriageSource,
     TriageUpdateRequest,
 )
+
+_DEFAULT_CHAOS_ROAD_JAM_MIN = 20.0
 
 
 @dataclass
@@ -32,7 +37,7 @@ class AppServices:
 
     store: StateStore
     ws_manager: LiveConnectionManager
-    optimizer_fn: OptimizerFn = stub_optimize
+    optimizer_fn: OptimizerFn = default_optimize
 
     async def emit_event(
         self,
@@ -106,35 +111,58 @@ def health(request: Request) -> dict[str, str]:
 
 
 @router.post("/intake", status_code=status.HTTP_201_CREATED)
-async def submit_intake(report: IntakeReport, request: Request) -> dict[str, Any]:
+async def submit_intake(report: IntakeReport, request: Request) -> JSONResponse:
     services = _get_services(request)
-    incident = services.store.create_incident_from_intake(report)
-    incident, assignments, _ = services.store.reoptimize_incident(
+    incident, merged = services.store.ingest_intake(report)
+    incident, assignments, rerouted = services.store.reoptimize_incident(
         incident.id,
         optimizer_fn=services.optimizer_fn,
     )
-    await services.emit_event(
-        "INCIDENT_CREATED",
-        incident_id=incident.id,
-        payload={
-            "victim_count": incident.victim_count,
-            "hazards": incident.hazards,
-            "provisional": True,
-        },
-    )
+    if merged:
+        await services.emit_event(
+            "INCIDENT_MERGED",
+            incident_id=incident.id,
+            payload={
+                "victim_count": incident.victim_count,
+                "report_count": incident.report_count,
+                "count_conflict": incident.count_conflict,
+                "hazards": incident.hazards,
+                "direction": incident.direction,
+            },
+        )
+        plan_reason = "duplicate_report_merged"
+        http_status = status.HTTP_200_OK
+    else:
+        await services.emit_event(
+            "INCIDENT_CREATED",
+            incident_id=incident.id,
+            payload={
+                "victim_count": incident.victim_count,
+                "hazards": incident.hazards,
+                "direction": incident.direction,
+                "provisional": True,
+            },
+        )
+        plan_reason = "initial_intake"
+        http_status = status.HTTP_201_CREATED
+
     await services.emit_event(
         "PLAN_UPDATED",
         incident_id=incident.id,
         payload={
-            "reason": "initial_intake",
+            "reason": plan_reason,
             "assignment_count": len(assignments),
-            "rerouted_victims": [],
+            "rerouted_victims": rerouted,
         },
     )
-    return {
-        "incident": incident.model_dump(mode="json"),
-        "assignments": [a.model_dump(mode="json") for a in assignments],
-    }
+    return JSONResponse(
+        status_code=http_status,
+        content={
+            "incident": incident.model_dump(mode="json"),
+            "assignments": [a.model_dump(mode="json") for a in assignments],
+            "merged": merged,
+        },
+    )
 
 
 @router.get("/incidents")
@@ -158,7 +186,7 @@ def get_incident(incident_id: str, request: Request) -> dict[str, Any]:
 
 
 @router.post("/incidents/{incident_id}/optimize")
-async def optimize_incident(incident_id: str, request: Request) -> dict[str, Any]:
+async def optimize_incident_route(incident_id: str, request: Request) -> dict[str, Any]:
     services = _get_services(request)
     try:
         incident, assignments, rerouted = services.store.reoptimize_incident(
@@ -185,12 +213,64 @@ async def optimize_incident(incident_id: str, request: Request) -> dict[str, Any
 
 
 @router.post("/incidents/{incident_id}/split")
-def split_incident(incident_id: str, body: SplitIncidentRequest, request: Request) -> dict[str, Any]:
-    del incident_id, body, request
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="POST /incidents/{id}/split is deferred to T07 (waiting for T04 optimizer).",
+async def split_incident(
+    incident_id: str,
+    body: SplitIncidentRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Dispatcher SPLIT (Rule 9): move selected victims into a new child incident."""
+    services = _get_services(request)
+    try:
+        parent, child, moved_ids = services.store.split_incident(incident_id, body)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    parent, parent_assignments, parent_rerouted = services.store.reoptimize_incident(
+        parent.id,
+        optimizer_fn=services.optimizer_fn,
     )
+    child, child_assignments, _ = services.store.reoptimize_incident(
+        child.id,
+        optimizer_fn=services.optimizer_fn,
+    )
+
+    await services.emit_event(
+        "INCIDENT_SPLIT",
+        incident_id=parent.id,
+        payload={
+            "parent_incident_id": parent.id,
+            "child_incident_id": child.id,
+            "moved_victim_ids": moved_ids,
+            "reason": body.reason,
+        },
+    )
+    await services.emit_event(
+        "PLAN_UPDATED",
+        incident_id=parent.id,
+        payload={
+            "reason": "incident_split_parent",
+            "child_incident_id": child.id,
+            "rerouted_victims": parent_rerouted,
+        },
+    )
+    await services.emit_event(
+        "PLAN_UPDATED",
+        incident_id=child.id,
+        payload={
+            "reason": "incident_split_child",
+            "parent_incident_id": parent.id,
+            "assignment_count": len(child_assignments),
+        },
+    )
+    return {
+        "parent_incident": parent.model_dump(mode="json"),
+        "parent_assignments": [a.model_dump(mode="json") for a in parent_assignments],
+        "child_incident": child.model_dump(mode="json"),
+        "child_assignments": [a.model_dump(mode="json") for a in child_assignments],
+        "moved_victim_ids": moved_ids,
+    }
 
 
 @router.get("/hospitals")
@@ -325,10 +405,10 @@ async def update_ambulance_status(
 
     incident_id: str | None = None
     if assignment is not None:
-        for inc in services.store.list_incidents():
-            if any(v.id == assignment.victim_id for v in inc.victims):
-                incident_id = inc.id
-                break
+        try:
+            _, incident_id = services.store.get_victim(assignment.victim_id)
+        except KeyError:
+            incident_id = None
 
     await services.emit_event(
         "AMBULANCE_UPDATED",
@@ -339,6 +419,7 @@ async def update_ambulance_status(
             "victim_id": assignment.victim_id if assignment else None,
             "lat": amb.lat,
             "lng": amb.lng,
+            "route_locked": assignment.route_locked if assignment else False,
         },
     )
     return {
@@ -355,25 +436,15 @@ async def update_victim_triage(
 ) -> dict[str, Any]:
     services = _get_services(request)
     try:
-        prev_victim = None
-        for inc in services.store.list_incidents():
-            for v in inc.victims:
-                if v.id == victim_id:
-                    prev_victim = v
-                    break
-            if prev_victim is not None:
-                break
+        prev_victim, _ = services.store.get_victim(victim_id)
         victim, incident = services.store.update_victim_triage(victim_id, body)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    deteriorated = False
-    if prev_victim is not None:
-        rank = {Priority.RED: 0, Priority.YELLOW: 1, Priority.GREEN: 2, Priority.BLACK: 3}
-        if rank[victim.priority] < rank[prev_victim.priority] or (
-            victim.unstable and not prev_victim.unstable
-        ):
-            deteriorated = True
+    rank = {Priority.RED: 0, Priority.YELLOW: 1, Priority.GREEN: 2, Priority.BLACK: 3}
+    deteriorated = rank[victim.priority] < rank[prev_victim.priority] or (
+        victim.unstable and not prev_victim.unstable
+    )
 
     force = {victim.id} if deteriorated else set()
     incident, assignments, rerouted = services.store.reoptimize_incident(
@@ -410,13 +481,219 @@ async def update_victim_triage(
     }
 
 
+def _target_incident_ids(store: StateStore, incident_id: str | None) -> list[str]:
+    if incident_id is not None:
+        store.get_incident(incident_id)
+        return [incident_id]
+    return [
+        inc.id
+        for inc in store.list_incidents()
+        if inc.status in {IncidentStatus.OPEN, IncidentStatus.ACTIVE}
+    ]
+
+
 @router.post("/chaos")
-def inject_chaos(body: ChaosRequest, request: Request) -> dict[str, Any]:
-    del body, request
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="POST /chaos is deferred to T07 (waiting for T04 optimizer).",
+async def inject_chaos(body: ChaosRequest, request: Request) -> dict[str, Any]:
+    """Inject simulated chaos events (T07) and automatically re-optimize affected incidents."""
+    services = _get_services(request)
+    store = services.store
+    event_type = body.event_type
+
+    hospital_payload: dict[str, Any] | None = None
+    victim_payload: dict[str, Any] | None = None
+    road_jam_extra_min: float | None = None
+    force_by_incident: dict[str, set[str]] = {}
+
+    try:
+        if event_type in {
+            ChaosEventType.CT_DOWN,
+            ChaosEventType.NO_NEURO,
+            ChaosEventType.NO_BAY,
+            ChaosEventType.HOSPITAL_SILENT,
+        }:
+            if not body.hospital_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"hospital_id is required for chaos event {event_type.value}.",
+                )
+            affected_ids = _target_incident_ids(store, body.incident_id)
+            audit_inc_id = body.incident_id or (affected_ids[0] if affected_ids else "CHAOS")
+
+            if event_type == ChaosEventType.HOSPITAL_SILENT:
+                hospital, override = store.mark_hospital_unknown(
+                    body.hospital_id,
+                    audit_inc_id,
+                    note="chaos:HOSPITAL_SILENT — call hospital",
+                )
+                hospital_payload = hospital.model_dump(mode="json")
+                await services.emit_event(
+                    "HOSPITAL_UNKNOWN",
+                    incident_id=body.incident_id,
+                    payload={
+                        "hospital_id": hospital.id,
+                        "status": hospital.status.value,
+                        "call_hospital": True,
+                        "message": "call hospital",
+                        "override": override.to_dict(),
+                    },
+                )
+            else:
+                action = HospitalRespondAction(event_type.value)
+                hospital, override = store.apply_hospital_action(
+                    body.hospital_id,
+                    action,
+                    audit_inc_id,
+                    note=f"chaos:{event_type.value}",
+                    actor_id="chaos",
+                )
+                hospital_payload = hospital.model_dump(mode="json")
+                await services.emit_event(
+                    "HOSPITAL_UPDATED",
+                    incident_id=body.incident_id,
+                    payload={
+                        "hospital_id": hospital.id,
+                        "action": action.value,
+                        "status": hospital.status.value,
+                        "free_resus_bays": hospital.free_resus_bays,
+                        "ct_available": hospital.ct_available,
+                        "capabilities": hospital.capabilities,
+                        "override": override.to_dict(),
+                    },
+                )
+
+        elif event_type == ChaosEventType.DETERIORATION:
+            if not body.victim_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="victim_id is required for chaos event DETERIORATION.",
+                )
+            if (
+                body.new_resp_rate is None
+                and body.new_airway_compromised is None
+                and body.new_uncontrolled_bleeding is None
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Provide at least one deterioration field (new_resp_rate, new_airway_compromised, or new_uncontrolled_bleeding).",
+                )
+            prev_victim, victim_inc_id = store.get_victim(body.victim_id)
+            if body.incident_id is not None and body.incident_id != victim_inc_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Victim '{body.victim_id}' belongs to '{victim_inc_id}', not '{body.incident_id}'.",
+                )
+            update_req = TriageUpdateRequest(
+                triage_source=prev_victim.triage_source or TriageSource.BYSTANDER,
+                resp_rate=body.new_resp_rate,
+                airway_compromised=body.new_airway_compromised,
+                uncontrolled_bleeding=body.new_uncontrolled_bleeding,
+            )
+            victim, inc = store.update_victim_triage(body.victim_id, update_req)
+            victim_payload = victim.model_dump(mode="json")
+            affected_ids = [inc.id]
+            force_by_incident[inc.id] = {victim.id}
+            await services.emit_event(
+                "TRIAGE_UPDATED",
+                incident_id=inc.id,
+                payload={
+                    "victim_id": victim.id,
+                    "priority": victim.priority.value,
+                    "provisional": victim.provisional,
+                    "unstable": victim.unstable,
+                    "deteriorated": True,
+                    "triage_source": victim.triage_source.value if victim.triage_source else None,
+                },
+            )
+
+        elif event_type == ChaosEventType.ROAD_JAM:
+            if not body.hospital_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="hospital_id is required for chaos event ROAD_JAM.",
+                )
+            affected_ids = _target_incident_ids(store, body.incident_id)
+            road_jam_extra_min = (
+                body.road_jam_extra_min
+                if body.road_jam_extra_min is not None
+                else _DEFAULT_CHAOS_ROAD_JAM_MIN
+            )
+            store.set_road_jam(
+                body.hospital_id,
+                road_jam_extra_min,
+                incident_id=body.incident_id,
+            )
+            store.record_override_audit(
+                hospital_id=body.hospital_id,
+                action="ROAD_JAM",
+                incident_id=body.incident_id,
+                actor_id="chaos",
+                note=f"chaos:ROAD_JAM (+{road_jam_extra_min:g} min)",
+                payload={"road_jam_extra_min": road_jam_extra_min},
+            )
+        else:
+            raise HTTPException(status_code=400, detail=f"Unsupported chaos event: {event_type}")
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    all_assignments: dict[str, list[dict[str, Any]]] = {}
+    all_rerouted: list[str] = []
+    for inc_id in affected_ids:
+        _, assignments, rerouted = store.reoptimize_incident(
+            inc_id,
+            optimizer_fn=services.optimizer_fn,
+            force_reevaluate_victims=force_by_incident.get(inc_id),
+        )
+        all_assignments[inc_id] = [a.model_dump(mode="json") for a in assignments]
+        all_rerouted.extend(rerouted)
+        await services.emit_event(
+            "PLAN_UPDATED",
+            incident_id=inc_id,
+            payload={
+                "reason": f"chaos_{event_type.value.lower()}",
+                "hospital_id": body.hospital_id,
+                "victim_id": body.victim_id,
+                "road_jam_extra_min": road_jam_extra_min,
+                "rerouted_victims": rerouted,
+            },
+        )
+
+    await services.emit_event(
+        "CHAOS_INJECTED",
+        incident_id=body.incident_id or (affected_ids[0] if len(affected_ids) == 1 else None),
+        payload={
+            "event_type": event_type.value,
+            "hospital_id": body.hospital_id,
+            "victim_id": body.victim_id,
+            "road_jam_extra_min": road_jam_extra_min,
+            "affected_incidents": affected_ids,
+            "rerouted_victims": all_rerouted,
+        },
     )
+
+    primary_assignments = (
+        all_assignments[body.incident_id]
+        if body.incident_id is not None and body.incident_id in all_assignments
+        else (
+            all_assignments[affected_ids[0]]
+            if len(affected_ids) == 1
+            else []
+        )
+    )
+    return {
+        "event_type": event_type.value,
+        "incident_id": body.incident_id or (affected_ids[0] if len(affected_ids) == 1 else None),
+        "hospital_id": body.hospital_id,
+        "victim_id": body.victim_id,
+        "road_jam_extra_min": road_jam_extra_min,
+        "affected_incidents": affected_ids,
+        "assignments": primary_assignments,
+        "assignments_by_incident": all_assignments,
+        "rerouted_victims": all_rerouted,
+        "hospital": hospital_payload,
+        "victim": victim_payload,
+    }
 
 
 @router.websocket("/live")
