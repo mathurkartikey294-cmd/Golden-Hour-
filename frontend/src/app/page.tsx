@@ -1,35 +1,29 @@
 import Link from "next/link";
 
-const VIEWS = [
+const FLOW_STEPS = [
   {
+    step: 1,
     href: "/caller",
-    title: "Caller View (T09)",
-    desc: "Mobile-friendly text & button intake with YES/NO confirmation and placeholder first-aid card (no priority from caller/AI).",
-    badge: "READY",
+    title: "Caller",
+    desc: "Report a road crash quickly with text and quick confirmation buttons. Never enter names or Aadhaar.",
   },
   {
-    href: "/crew",
-    title: "Ambulance Crew View (T14)",
-    desc: "Adult START tap form, unstable flag, Google Maps deep link, and lifecycle status buttons.",
-    badge: "READY",
-  },
-  {
-    href: "/hospital",
-    title: "Hospital Response Card (T11)",
-    desc: "Zero-PII inbound alerts with 1-tap ACCEPT / NO BAY / CT DOWN / NO NEURO overrides.",
-    badge: "READY",
-  },
-  {
+    step: 2,
     href: "/command",
-    title: "Command Map (T11)",
-    desc: "Leaflet + OpenStreetMap view of simulated hospitals, ambulances, routes, and UNKNOWN warnings.",
-    badge: "READY",
+    title: "Command Map",
+    desc: "Live dispatcher map showing incidents, simulated ambulances, hospitals, and routing decisions.",
   },
   {
-    href: "/replay",
-    title: "Replay & Comparison (T25 — Phase 2)",
-    desc: "Deferred until after T13 integration passes.",
-    badge: "PHASE 2",
+    step: 3,
+    href: "/crew",
+    title: "Crew",
+    desc: "Ambulance paramedic view for START triage overrides, Google Maps routing, and trip status updates.",
+  },
+  {
+    step: 4,
+    href: "/hospital",
+    title: "Hospital",
+    desc: "Zero-PII inbound alerts, shift readiness updates, and audited equipment or surge notices.",
   },
 ];
 
@@ -45,7 +39,7 @@ export default function HomePage() {
       </div>
 
       <div className="grid-2">
-        {VIEWS.map((view) => (
+        {FLOW_STEPS.map((view) => (
           <Link
             key={view.href}
             href={view.href}
@@ -53,8 +47,9 @@ export default function HomePage() {
             style={{ color: "inherit", textDecoration: "none", display: "block" }}
           >
             <div className="row-between">
-              <strong style={{ fontSize: "16px" }}>{view.title}</strong>
-              <span className="badge badge-blue">{view.badge}</span>
+              <strong style={{ fontSize: "16px" }}>
+                {view.step}. {view.title}
+              </strong>
             </div>
             <p className="muted" style={{ marginBottom: 0 }}>
               {view.desc}

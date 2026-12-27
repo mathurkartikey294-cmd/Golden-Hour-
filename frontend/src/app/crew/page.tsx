@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, WS_URL } from "@/lib/api";
 import {
@@ -178,18 +179,18 @@ function TriField({
 }
 
 export default function CrewPage() {
-  const [ambulances, setAmbulances] = useState<Ambulance[]>(MOCK_AMBULANCES);
-  const [selectedAmbId, setSelectedAmbId] = useState<string>(MOCK_AMBULANCES[0].id);
-  const [hospitals, setHospitals] = useState<Hospital[]>(MOCK_HOSPITALS);
-  const [incidents, setIncidents] = useState<Incident[]>([MOCK_INCIDENT]);
-  const [incident, setIncident] = useState<Incident>(MOCK_INCIDENT);
-  const [assignments, setAssignments] = useState<Assignment[]>(MOCK_ASSIGNMENTS);
-  const [mode, setMode] = useState<"mock" | "live">("mock");
+  const [ambulances, setAmbulances] = useState<Ambulance[]>([]);
+  const [selectedAmbId, setSelectedAmbId] = useState<string>("");
+  const [hospitals, setHospitals] = useState<Hospital[]>([]);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [incident, setIncident] = useState<Incident | null>(null);
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [mode, setMode] = useState<"loading" | "mock" | "live">("loading");
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const selectedIncidentIdRef = useRef<string>(MOCK_INCIDENT.id);
-  const incidentRef = useRef<Incident>(MOCK_INCIDENT);
+  const selectedIncidentIdRef = useRef<string>("");
+  const incidentRef = useRef<Incident | null>(null);
   incidentRef.current = incident;
 
   // START form fields (paramedic input).
@@ -211,6 +212,9 @@ export default function CrewPage() {
         api.getIncidents(),
       ]);
       setAmbulances(ambList);
+      setSelectedAmbId((prev) =>
+        ambList.some((a) => a.id === prev) ? prev : ambList[0]?.id ?? "",
+      );
       setHospitals(hospList);
       if (incList.length > 0) {
         setIncidents(incList);
@@ -223,9 +227,23 @@ export default function CrewPage() {
         const bundle = await api.getIncident(target.id);
         setIncident(bundle.incident);
         setAssignments(bundle.assignments);
+      } else {
+        selectedIncidentIdRef.current = "";
+        setIncidents([]);
+        setIncident(null);
+        setAssignments([]);
       }
       setMode("live");
     } catch {
+      setAmbulances(MOCK_AMBULANCES);
+      setSelectedAmbId((prev) =>
+        MOCK_AMBULANCES.some((a) => a.id === prev) ? prev : MOCK_AMBULANCES[0].id,
+      );
+      setHospitals(MOCK_HOSPITALS);
+      selectedIncidentIdRef.current = MOCK_INCIDENT.id;
+      setIncidents([MOCK_INCIDENT]);
+      setIncident(MOCK_INCIDENT);
+      setAssignments(MOCK_ASSIGNMENTS);
       setMode("mock");
     }
   }, []);
@@ -246,17 +264,20 @@ export default function CrewPage() {
     };
   }, [loadData]);
 
-  const ambulance = ambulances.find((a) => a.id === selectedAmbId) ?? ambulances[0];
-  const ambAssignments = assignments
-    .filter((a) => a.ambulance_id === ambulance?.id)
-    .sort((a, b) => a.trip_number - b.trip_number);
+  const ambulance = ambulances.find((a) => a.id === selectedAmbId) ?? ambulances[0] ?? null;
+  const ambAssignments = ambulance
+    ? assignments
+        .filter((a) => a.ambulance_id === ambulance.id)
+        .sort((a, b) => a.trip_number - b.trip_number)
+    : [];
   const assignment =
     ambAssignments.find((a) => a.status !== "ARRIVED") ??
     ambAssignments[ambAssignments.length - 1] ??
     null;
-  const victim: Victim | null = assignment
-    ? incident.victims.find((v) => v.id === assignment.victim_id) ?? null
-    : null;
+  const victim: Victim | null =
+    assignment && incident
+      ? incident.victims.find((v) => v.id === assignment.victim_id) ?? null
+      : null;
   const hospital: Hospital | null = assignment
     ? hospitals.find((h) => h.id === assignment.hospital_id) ?? null
     : null;
@@ -265,7 +286,7 @@ export default function CrewPage() {
 
   useEffect(() => {
     if (!victimId) return;
-    const current = incidentRef.current.victims.find((v) => v.id === victimId);
+    const current = incidentRef.current?.victims.find((v) => v.id === victimId);
     if (!current) return;
     setCanWalk(current.can_walk);
     setBreathingAfterAirway(current.breathing_after_airway);
@@ -315,10 +336,14 @@ export default function CrewPage() {
     setMessage(null);
     try {
       const res = await api.updateVictimTriage(victim.id, req);
-      setIncident((prev) => ({
-        ...prev,
-        victims: prev.victims.map((v) => (v.id === res.victim.id ? res.victim : v)),
-      }));
+      setIncident((prev) =>
+        prev
+          ? {
+              ...prev,
+              victims: prev.victims.map((v) => (v.id === res.victim.id ? res.victim : v)),
+            }
+          : prev,
+      );
       setAssignments(res.assignments);
       setMessage(
         `PARAMEDIC START saved: ${res.victim.id} -> ${res.victim.priority}` +
@@ -327,22 +352,26 @@ export default function CrewPage() {
       setMode("live");
     } catch {
       const preview = previewParamedicStart(req);
-      setIncident((prev) => ({
-        ...prev,
-        victims: prev.victims.map((v) =>
-          v.id === victim.id
-            ? {
-                ...v,
-                ...req,
-                priority: preview.priority,
-                unstable: preview.unstable,
-                provisional: false,
-                triage_source: "PARAMEDIC",
-                injury_tags: injuryTags,
-              }
-            : v,
-        ),
-      }));
+      setIncident((prev) =>
+        prev
+          ? {
+              ...prev,
+              victims: prev.victims.map((v) =>
+                v.id === victim.id
+                  ? {
+                      ...v,
+                      ...req,
+                      priority: preview.priority,
+                      unstable: preview.unstable,
+                      provisional: false,
+                      triage_source: "PARAMEDIC",
+                      injury_tags: injuryTags,
+                    }
+                  : v,
+              ),
+            }
+          : prev,
+      );
       setMessage(
         `MOCK MODE: paramedic START preview set ${victim.id} -> ${preview.priority} (provisional=false).`,
       );
@@ -438,8 +467,12 @@ export default function CrewPage() {
             and triggers re-plan.
           </p>
         </div>
-        <span className={`badge ${mode === "live" ? "badge-green" : "badge-amber"}`}>
-          {mode === "live" ? "LIVE API" : "MOCK DATA"}
+        <span
+          className={`badge ${
+            mode === "live" ? "badge-green" : mode === "mock" ? "badge-amber" : "badge-slate"
+          }`}
+        >
+          {mode === "live" ? "LIVE API" : mode === "mock" ? "MOCK DATA" : "LOADING"}
         </span>
       </div>
 
@@ -465,7 +498,7 @@ export default function CrewPage() {
           </select>
         </div>
 
-        {incidents.length > 1 && (
+        {incidents.length > 1 && incident && (
           <div>
             <label htmlFor="crew-inc-select" className="label">
               Incident
@@ -489,7 +522,19 @@ export default function CrewPage() {
           </div>
         )}
 
-        {assignment && victim && hospital ? (
+        {mode === "loading" ? (
+          <div className="muted">Connecting to backend...</div>
+        ) : !incident ? (
+          <div className="row-between">
+            <div>
+              <strong>No incidents yet</strong>
+              <div className="muted">No active dispatches on the live backend.</div>
+            </div>
+            <Link href="/caller" className="btn btn-primary">
+              Report an incident
+            </Link>
+          </div>
+        ) : assignment && victim && hospital ? (
           <div className="card" style={{ marginTop: 0, background: "#f8fafc" }}>
             <div className="row-between">
               <strong>

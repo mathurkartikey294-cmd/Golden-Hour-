@@ -6,7 +6,7 @@ import L from "leaflet";
 import type { Ambulance, Assignment, Hospital, Incident, Priority } from "@/lib/types";
 
 interface CommandMapProps {
-  incident: Incident;
+  incident: Incident | null;
   hospitals: Hospital[];
   ambulances: Ambulance[];
   assignments: Assignment[];
@@ -44,8 +44,14 @@ export default function CommandMap({
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
 
-  const initialCenterRef = useRef<[number, number]>([incident.lat, incident.lng]);
-  const lastFittedIncidentIdRef = useRef<string | null>(null);
+  const initialCenterRef = useRef<[number, number]>(
+    incident
+      ? [incident.lat, incident.lng]
+      : hospitals.length > 0
+        ? [hospitals[0].lat, hospitals[0].lng]
+        : [28.7041, 77.1025],
+  );
+  const lastFittedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -77,54 +83,56 @@ export default function CommandMap({
 
     const hospitalById = new Map(hospitals.map((h) => [h.id, h]));
     const ambulanceById = new Map(ambulances.map((a) => [a.id, a]));
-    const victimById = new Map(incident.victims.map((v) => [v.id, v]));
+    const victimById = new Map((incident?.victims ?? []).map((v) => [v.id, v]));
 
     // Draw assignment routes first so markers sit above lines.
-    assignments.forEach((a) => {
-      const victim = victimById.get(a.victim_id);
-      const hosp = hospitalById.get(a.hospital_id);
-      const amb = ambulanceById.get(a.ambulance_id);
-      const color = priorityColor(victim?.priority);
+    if (incident) {
+      assignments.forEach((a) => {
+        const victim = victimById.get(a.victim_id);
+        const hosp = hospitalById.get(a.hospital_id);
+        const amb = ambulanceById.get(a.ambulance_id);
+        const color = priorityColor(victim?.priority);
 
-      if (amb) {
-        L.polyline(
-          [
-            [amb.lat, amb.lng],
-            [incident.lat, incident.lng],
-          ],
-          { color, weight: 2, dashArray: "5 5", opacity: 0.7 },
-        ).addTo(group);
-      }
-      if (hosp) {
-        L.polyline(
-          [
-            [incident.lat, incident.lng],
-            [hosp.lat, hosp.lng],
-          ],
-          {
-            color: a.call_hospital ? "#dc2626" : color,
-            weight: victim?.unstable ? 4 : 3,
-            opacity: 0.85,
-          },
-        ).addTo(group);
-      }
-    });
+        if (amb) {
+          L.polyline(
+            [
+              [amb.lat, amb.lng],
+              [incident.lat, incident.lng],
+            ],
+            { color, weight: 2, dashArray: "5 5", opacity: 0.7 },
+          ).addTo(group);
+        }
+        if (hosp) {
+          L.polyline(
+            [
+              [incident.lat, incident.lng],
+              [hosp.lat, hosp.lng],
+            ],
+            {
+              color: a.call_hospital ? "#dc2626" : color,
+              weight: victim?.unstable ? 4 : 3,
+              opacity: 0.85,
+            },
+          ).addTo(group);
+        }
+      });
 
-    // Incident marker (diamond-style divIcon — zero PNG dependency).
-    const incIcon = L.divIcon({
-      className: "",
-      html: `<div style="width:18px;height:18px;background:#dc2626;border:3px solid #fff;border-radius:4px;transform:rotate(45deg);box-shadow:0 1px 4px rgba(0,0,0,0.4);"></div>`,
-      iconSize: [18, 18],
-      iconAnchor: [9, 9],
-    });
-    L.marker([incident.lat, incident.lng], { icon: incIcon })
-      .bindPopup(
-        `<strong>${escapeHtml(incident.id)} (SIMULATED)</strong><br/>` +
-          `Victims: ${incident.victim_count} (reports: ${incident.report_count}` +
-          `${incident.count_conflict ? " — CONFLICT" : ""})<br/>` +
-          `Hazards: ${escapeHtml(incident.hazards.join(", ") || "none")}`,
-      )
-      .addTo(group);
+      // Incident marker (diamond-style divIcon — zero PNG dependency).
+      const incIcon = L.divIcon({
+        className: "",
+        html: `<div style="width:18px;height:18px;background:#dc2626;border:3px solid #fff;border-radius:4px;transform:rotate(45deg);box-shadow:0 1px 4px rgba(0,0,0,0.4);"></div>`,
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+      });
+      L.marker([incident.lat, incident.lng], { icon: incIcon })
+        .bindPopup(
+          `<strong>${escapeHtml(incident.id)} (SIMULATED)</strong><br/>` +
+            `Victims: ${incident.victim_count} (reports: ${incident.report_count}` +
+            `${incident.count_conflict ? " — CONFLICT" : ""})<br/>` +
+            `Hazards: ${escapeHtml(incident.hazards.join(", ") || "none")}`,
+        )
+        .addTo(group);
+    }
 
     // Hospital markers.
     hospitals.forEach((h) => {
@@ -166,13 +174,18 @@ export default function CommandMap({
     });
 
     const points: [number, number][] = [
-      [incident.lat, incident.lng],
+      ...(incident ? [[incident.lat, incident.lng] as [number, number]] : []),
       ...hospitals.map((h): [number, number] => [h.lat, h.lng]),
       ...ambulances.map((a): [number, number] => [a.lat, a.lng]),
     ];
-    if (points.length > 1 && lastFittedIncidentIdRef.current !== incident.id) {
+    const fitKey = incident
+      ? `inc:${incident.id}`
+      : points.length > 0
+        ? `base:${hospitals.length}:${ambulances.length}`
+        : "";
+    if (points.length > 1 && fitKey && lastFittedKeyRef.current !== fitKey) {
       map.fitBounds(points, { padding: [24, 24], maxZoom: 13 });
-      lastFittedIncidentIdRef.current = incident.id;
+      lastFittedKeyRef.current = fitKey;
     }
   }, [incident, hospitals, ambulances, assignments]);
 

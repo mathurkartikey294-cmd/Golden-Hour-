@@ -7,7 +7,6 @@ import {
   HAZARD_OPTIONS,
   INJURY_TAG_OPTIONS,
 } from "@/lib/mocks";
-import type { IntakeReport } from "@/lib/types";
 
 type TriBool = boolean | null;
 
@@ -70,7 +69,7 @@ export default function CallerPage() {
   const [lat, setLat] = useState(String(DEFAULT_SCENE_COORDS.lat));
   const [lng, setLng] = useState(String(DEFAULT_SCENE_COORDS.lng));
   const [direction, setDirection] = useState<string>("");
-  const [victimCount, setVictimCount] = useState(1);
+  const [victimCount, setVictimCount] = useState<number | null>(null);
   const [injuryTags, setInjuryTags] = useState<string[]>([]);
   const [hazards, setHazards] = useState<string[]>(["vehicle_collision"]);
 
@@ -83,13 +82,8 @@ export default function CallerPage() {
 
   const [gpsMsg, setGpsMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [mode, setMode] = useState<"idle" | "live" | "mock">("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [submittedReport, setSubmittedReport] = useState<IntakeReport | null>(null);
   const [incidentId, setIncidentId] = useState<string | null>(null);
-  const [firstAidCards, setFirstAidCards] = useState<
-    { tag: string; title: string; is_placeholder: boolean; steps: string[] }[]
-  >([]);
 
   const toggleItem = (
     list: string[],
@@ -142,47 +136,26 @@ export default function CallerPage() {
       return;
     }
 
-    // Explicitly NO priority / provisional / medical advice fields (Rule 1).
-    const payload: IntakeReport = {
-      lat: parsedLat,
-      lng: parsedLng,
-      reported_at: new Date().toISOString(),
-      victim_count: Math.max(1, victimCount),
-      observations: [
-        {
-          label: "V1",
-          injury_tags: injuryTags,
-          can_walk: canWalk,
-          unresponsive,
-          abnormal_breathing: abnormalBreathing,
-          heavy_bleeding: heavyBleeding,
-          airway_compromised: airwayCompromised,
-          uncontrolled_bleeding: uncontrolledBleeding,
-        },
-      ],
-      hazards,
-      confidence: text.trim() ? 0.65 : 0.6,
-      raw_text: text.trim() || null,
-      direction: direction || null,
-    };
-
     try {
-      const res = await api.submitIntake(payload);
-      setSubmittedReport(payload);
+      // Untouched victimCount stays null so text count is used; explicit user value overrides.
+      const res = await api.submitIntakeText({
+        text: text.trim(),
+        lat: parsedLat,
+        lng: parsedLng,
+        direction: direction || null,
+        victim_count: victimCount,
+        injury_tags: injuryTags,
+        hazards,
+        can_walk: canWalk,
+        unresponsive,
+        abnormal_breathing: abnormalBreathing,
+        heavy_bleeding: heavyBleeding,
+        airway_compromised: airwayCompromised,
+        uncontrolled_bleeding: uncontrolledBleeding,
+      });
       setIncidentId(res.incident.id);
-      setMode("live");
-      try {
-        const fa = await api.getFirstAid(injuryTags.length > 0 ? injuryTags : ["fallback"]);
-        setFirstAidCards(fa.cards);
-      } catch {
-        setFirstAidCards([]);
-      }
     } catch {
-      // Offline / mock fallback so phone UI works standalone against mock API.
-      setSubmittedReport(payload);
-      setIncidentId("MOCK-INC-LOCAL");
-      setFirstAidCards([]);
-      setMode("mock");
+      setErrorMsg("Could not send your report right now. Please call 112 immediately.");
     } finally {
       setSubmitting(false);
     }
@@ -282,29 +255,68 @@ export default function CallerPage() {
 
         <div className="card stack">
           <div className="row-between">
-            <span className="label" style={{ marginBottom: 0 }}>
-              Estimated victims
-            </span>
+            <div>
+              <span className="label" style={{ marginBottom: 0 }}>
+                Estimated victims
+              </span>
+              <div className="muted">
+                {victimCount === null
+                  ? "Auto — taken from your description unless you set a number."
+                  : "Using the number you selected."}
+              </div>
+            </div>
             <div className="row">
               <button
                 type="button"
                 className="btn"
                 aria-label="Decrease victims"
-                onClick={() => setVictimCount((c) => Math.max(1, c - 1))}
+                disabled={victimCount !== null && victimCount <= 1}
+                onClick={() =>
+                  setVictimCount((c) => (c === null ? 1 : Math.max(1, c - 1)))
+                }
               >
                 -
               </button>
-              <strong style={{ minWidth: "32px", textAlign: "center", fontSize: "18px" }}>
-                {victimCount}
-              </strong>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                className="input"
+                aria-label="Estimated victims count"
+                placeholder="Auto"
+                value={victimCount ?? ""}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  if (val === "") {
+                    setVictimCount(null);
+                    return;
+                  }
+                  const n = Number(val);
+                  if (Number.isInteger(n) && n >= 1 && n <= 50) {
+                    setVictimCount(n);
+                  }
+                }}
+                style={{ width: "76px", textAlign: "center", fontWeight: 700 }}
+              />
               <button
                 type="button"
                 className="btn"
                 aria-label="Increase victims"
-                onClick={() => setVictimCount((c) => Math.min(50, c + 1))}
+                onClick={() =>
+                  setVictimCount((c) => (c === null ? 2 : Math.min(50, c + 1)))
+                }
               >
                 +
               </button>
+              {victimCount !== null && (
+                <button
+                  type="button"
+                  className="btn btn-chip"
+                  onClick={() => setVictimCount(null)}
+                >
+                  Auto
+                </button>
+              )}
             </div>
           </div>
 
@@ -386,44 +398,38 @@ export default function CallerPage() {
         {errorMsg && <div className="alert alert-danger">{errorMsg}</div>}
 
         <button type="submit" className="btn btn-primary" disabled={submitting}>
-          {submitting ? "Sending IntakeReport..." : "Send Report (IntakeReport JSON)"}
+          {submitting ? "Sending report..." : "Send Emergency Report"}
         </button>
       </form>
 
-      {submittedReport && (
+      {incidentId && (
         <div className="card stack">
-          <div className="row-between">
-            <strong>Report Sent · {incidentId}</strong>
-            <span className={`badge ${mode === "live" ? "badge-green" : "badge-amber"}`}>
-              {mode === "live" ? "LIVE BACKEND" : "MOCK FALLBACK"}
-            </span>
+          <h2 style={{ margin: 0, fontSize: "18px" }}>Report received</h2>
+          <p style={{ margin: 0 }}>
+            Your report has been logged for emergency coordination.
+          </p>
+          <div style={{ fontSize: "20px", fontWeight: 800 }}>
+            Incident ID: {incidentId}
           </div>
-
-          <div className="alert alert-info">
-            Priority is computed strictly on the backend by{" "}
-            <code>backend/app/core/triage.py</code> as <strong>PROVISIONAL</strong> until
-            paramedic START input arrives.
+          <div className="alert alert-danger">
+            <strong>Please call 112 immediately</strong> if you have not already spoken to
+            emergency services.
           </div>
-
-          {/* Hard Rule 2: Zero AI-written medical advice — backend returns verified JSON or placeholder only. */}
-          <div className="alert alert-warn">
-            <strong>Verified First-Aid Card (data/first_aid.json):</strong>{" "}
-            {firstAidCards.length > 0 ? (
-              <span>
-                {firstAidCards.map((c) => `${c.tag}: ${c.title}`).join(" | ")}
-                {firstAidCards.some((c) => c.is_placeholder)
-                  ? " — Awaiting human-verified WHO / Indian Red Cross text with source URL."
-                  : ""}
-              </span>
-            ) : (
-              <span>
-                <code>TODO_VERIFIED_TEXT</code> — Awaiting human-verified WHO / Indian Red
-                Cross instructions with source URL.
-              </span>
-            )}
+          <div className="row">
+            <a href="tel:112" className="btn btn-red">
+              Call 112
+            </a>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setIncidentId(null);
+                setErrorMsg(null);
+              }}
+            >
+              Send another report
+            </button>
           </div>
-
-          <div className="code-box">{JSON.stringify(submittedReport, null, 2)}</div>
         </div>
       )}
     </section>

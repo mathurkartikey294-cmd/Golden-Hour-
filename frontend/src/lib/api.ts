@@ -56,7 +56,7 @@ export const api = {
     lat: number;
     lng: number;
     direction?: string | null;
-    victim_count?: number;
+    victim_count?: number | null;
     injury_tags?: string[];
     hazards?: string[];
     can_walk?: boolean | null;

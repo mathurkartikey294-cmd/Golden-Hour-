@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, WS_URL } from "@/lib/api";
 import { MOCK_ASSIGNMENTS, MOCK_HOSPITALS, MOCK_INCIDENT } from "@/lib/mocks";
@@ -64,12 +65,12 @@ function playAlertChime() {
 }
 
 export default function HospitalPage() {
-  const [hospitals, setHospitals] = useState<Hospital[]>(MOCK_HOSPITALS);
-  const [selectedId, setSelectedId] = useState<string>(MOCK_HOSPITALS[0].id);
-  const [incidents, setIncidents] = useState<Incident[]>([MOCK_INCIDENT]);
-  const [incident, setIncident] = useState<Incident>(MOCK_INCIDENT);
-  const [assignments, setAssignments] = useState<Assignment[]>(MOCK_ASSIGNMENTS);
-  const [mode, setMode] = useState<"mock" | "live">("mock");
+  const [hospitals, setHospitals] = useState<Hospital[]>([]);
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [incident, setIncident] = useState<Incident | null>(null);
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [mode, setMode] = useState<"loading" | "mock" | "live">("loading");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(false);
@@ -77,7 +78,7 @@ export default function HospitalPage() {
   const [hbCtAvailable, setHbCtAvailable] = useState(true);
   const [hbNeuroMode, setHbNeuroMode] = useState<NeuroMode>("IN_HOUSE");
 
-  const selectedIncidentIdRef = useRef<string>(MOCK_INCIDENT.id);
+  const selectedIncidentIdRef = useRef<string>("");
   const audioEnabledRef = useRef(false);
   audioEnabledRef.current = audioEnabled;
 
@@ -88,6 +89,9 @@ export default function HospitalPage() {
         api.getIncidents(),
       ]);
       setHospitals(hospList);
+      setSelectedId((prev) =>
+        hospList.some((h) => h.id === prev) ? prev : hospList[0]?.id ?? "",
+      );
       if (incList.length > 0) {
         setIncidents(incList);
         const preferred = selectedIncidentIdRef.current;
@@ -99,9 +103,22 @@ export default function HospitalPage() {
         const bundle = await api.getIncident(target.id);
         setIncident(bundle.incident);
         setAssignments(bundle.assignments);
+      } else {
+        selectedIncidentIdRef.current = "";
+        setIncidents([]);
+        setIncident(null);
+        setAssignments([]);
       }
       setMode("live");
     } catch {
+      setHospitals(MOCK_HOSPITALS);
+      setSelectedId((prev) =>
+        MOCK_HOSPITALS.some((h) => h.id === prev) ? prev : MOCK_HOSPITALS[0].id,
+      );
+      selectedIncidentIdRef.current = MOCK_INCIDENT.id;
+      setIncidents([MOCK_INCIDENT]);
+      setIncident(MOCK_INCIDENT);
+      setAssignments(MOCK_ASSIGNMENTS);
       setMode("mock");
     }
   }, []);
@@ -125,9 +142,9 @@ export default function HospitalPage() {
     };
   }, [loadData]);
 
-  const hospital = hospitals.find((h) => h.id === selectedId) ?? hospitals[0];
-  const inbound = assignments.filter((a) => a.hospital_id === hospital?.id);
-  const victimById = new Map(incident.victims.map((v) => [v.id, v]));
+  const hospital = hospitals.find((h) => h.id === selectedId) ?? hospitals[0] ?? null;
+  const inbound = hospital ? assignments.filter((a) => a.hospital_id === hospital.id) : [];
+  const victimById = new Map((incident?.victims ?? []).map((v) => [v.id, v]));
 
   const handleSaveHeartbeat = async () => {
     if (!hospital) return;
@@ -177,7 +194,7 @@ export default function HospitalPage() {
   };
 
   const handleAction = async (action: HospitalRespondAction) => {
-    if (!hospital) return;
+    if (!hospital || !incident) return;
     setBusy(true);
     setStatusMsg(null);
     try {
@@ -226,6 +243,10 @@ export default function HospitalPage() {
     }
   };
 
+  if (mode === "loading") {
+    return <p>Connecting to backend...</p>;
+  }
+
   if (!hospital) {
     return <p>No hospitals available.</p>;
   }
@@ -247,8 +268,12 @@ export default function HospitalPage() {
           >
             {audioEnabled ? "Chime ON" : "Enable Chime"}
           </button>
-          <span className={`badge ${mode === "live" ? "badge-green" : "badge-amber"}`}>
-            {mode === "live" ? "LIVE API" : "MOCK DATA"}
+          <span
+            className={`badge ${
+              mode === "live" ? "badge-green" : mode === "mock" ? "badge-amber" : "badge-slate"
+            }`}
+          >
+            {mode === "live" ? "LIVE API" : mode === "mock" ? "MOCK DATA" : "LOADING"}
           </span>
         </div>
       </div>
@@ -281,7 +306,7 @@ export default function HospitalPage() {
           </select>
         </div>
 
-        {incidents.length > 1 && (
+        {incidents.length > 1 && incident && (
           <div>
             <label htmlFor="hospital-inc-select" className="label">
               Incident
@@ -410,7 +435,7 @@ export default function HospitalPage() {
               key={item.action}
               type="button"
               className={item.btnClass}
-              disabled={busy}
+              disabled={busy || !incident}
               onClick={() => void handleAction(item.action)}
               style={{ flexDirection: "column", alignItems: "flex-start", padding: "12px" }}
             >
@@ -426,9 +451,20 @@ export default function HospitalPage() {
 
       <div className="card stack">
         <h2 style={{ margin: 0, fontSize: "16px" }}>
-          Inbound Anonymous Cases ({inbound.length}) — {incident.id}
+          Inbound Anonymous Cases ({inbound.length})
+          {incident ? ` — ${incident.id}` : ""}
         </h2>
-        {inbound.length === 0 ? (
+        {!incident ? (
+          <div className="row-between">
+            <div>
+              <strong>No incidents yet</strong>
+              <div className="muted">No inbound cases on the live backend right now.</div>
+            </div>
+            <Link href="/caller" className="btn btn-primary">
+              Report an incident
+            </Link>
+          </div>
+        ) : inbound.length === 0 ? (
           <div className="muted">No victims currently routed to {hospital.id}.</div>
         ) : (
           inbound.map((a) => {

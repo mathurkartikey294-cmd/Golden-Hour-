@@ -26,10 +26,9 @@ export default function RootLayout({
           </Link>
           <div className="top-nav-links">
             <Link href="/caller">Caller</Link>
-            <Link href="/crew">Crew (START)</Link>
-            <Link href="/hospital">Hospital</Link>
             <Link href="/command">Command Map</Link>
-            <Link href="/replay">Replay</Link>
+            <Link href="/crew">Crew</Link>
+            <Link href="/hospital">Hospital</Link>
           </div>
         </nav>
         <main className="container">{children}</main>

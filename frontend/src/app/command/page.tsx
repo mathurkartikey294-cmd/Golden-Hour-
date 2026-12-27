@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, WS_URL } from "@/lib/api";
 import {
@@ -38,19 +39,19 @@ function hospitalBadgeClass(status: Hospital["status"]): string {
 }
 
 export default function CommandPage() {
-  const [incident, setIncident] = useState<Incident>(MOCK_INCIDENT);
-  const [incidents, setIncidents] = useState<Incident[]>([MOCK_INCIDENT]);
-  const [hospitals, setHospitals] = useState<Hospital[]>(MOCK_HOSPITALS);
-  const [ambulances, setAmbulances] = useState<Ambulance[]>(MOCK_AMBULANCES);
-  const [assignments, setAssignments] = useState<Assignment[]>(MOCK_ASSIGNMENTS);
+  const [incident, setIncident] = useState<Incident | null>(null);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [hospitals, setHospitals] = useState<Hospital[]>([]);
+  const [ambulances, setAmbulances] = useState<Ambulance[]>([]);
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
 
-  const [dataSource, setDataSource] = useState<"mock" | "live">("mock");
+  const [dataSource, setDataSource] = useState<"loading" | "mock" | "live">("loading");
   const [wsStatus, setWsStatus] = useState<"disconnected" | "connected">("disconnected");
-  const [lastEvent, setLastEvent] = useState<string>("Using simulated mock fixtures");
+  const [lastEvent, setLastEvent] = useState<string>("Connecting to backend...");
   const [busy, setBusy] = useState(false);
   const [audit, setAudit] = useState<OverrideAuditResponse | null>(null);
 
-  const selectedIncidentIdRef = useRef<string>(MOCK_INCIDENT.id);
+  const selectedIncidentIdRef = useRef<string>("");
 
   const refreshAll = useCallback(async (preferredIncidentId?: string) => {
     try {
@@ -65,7 +66,7 @@ export default function CommandPage() {
         const auditRes = await api.getOverrideAudit();
         setAudit(auditRes);
       } catch {
-        // Audit endpoint optional during offline mock mode.
+        setAudit(null);
       }
       if (incList.length > 0) {
         setIncidents(incList);
@@ -78,9 +79,23 @@ export default function CommandPage() {
         const bundle = await api.getIncident(target.id);
         setIncident(bundle.incident);
         setAssignments(bundle.assignments);
+      } else {
+        selectedIncidentIdRef.current = "";
+        setIncidents([]);
+        setIncident(null);
+        setAssignments([]);
+        setLastEvent("No incidents yet");
       }
       setDataSource("live");
     } catch {
+      selectedIncidentIdRef.current = MOCK_INCIDENT.id;
+      setIncidents([MOCK_INCIDENT]);
+      setIncident(MOCK_INCIDENT);
+      setHospitals(MOCK_HOSPITALS);
+      setAmbulances(MOCK_AMBULANCES);
+      setAssignments(MOCK_ASSIGNMENTS);
+      setAudit(null);
+      setLastEvent("Backend unreachable — showing simulated mock data");
       setDataSource("mock");
     }
   }, []);
@@ -140,6 +155,7 @@ export default function CommandPage() {
   };
 
   const handleReoptimize = async () => {
+    if (!incident) return;
     setBusy(true);
     try {
       const res = await api.optimizeIncident(incident.id);
@@ -148,13 +164,13 @@ export default function CommandPage() {
       setLastEvent(`PLAN_UPDATED (rerouted: ${res.rerouted_victims.length})`);
       setDataSource("live");
     } catch {
-      setLastEvent("Backend offline — showing simulated mock plan");
+      setLastEvent("Backend unreachable — showing simulated mock plan");
     } finally {
       setBusy(false);
     }
   };
 
-  const victimById = new Map(incident.victims.map((v) => [v.id, v]));
+  const victimById = new Map((incident?.victims ?? []).map((v) => [v.id, v]));
   const hospitalById = new Map(hospitals.map((h) => [h.id, h]));
   const ambulanceById = new Map(ambulances.map((a) => [a.id, a]));
 
@@ -169,8 +185,20 @@ export default function CommandPage() {
           </p>
         </div>
         <div className="row">
-          <span className={`badge ${dataSource === "live" ? "badge-green" : "badge-amber"}`}>
-            {dataSource === "live" ? "LIVE API" : "MOCK DATA"}
+          <span
+            className={`badge ${
+              dataSource === "live"
+                ? "badge-green"
+                : dataSource === "mock"
+                  ? "badge-amber"
+                  : "badge-slate"
+            }`}
+          >
+            {dataSource === "live"
+              ? "LIVE API"
+              : dataSource === "mock"
+                ? "MOCK DATA"
+                : "LOADING"}
           </span>
           <span className={`badge ${wsStatus === "connected" ? "badge-green" : "badge-slate"}`}>
             WS: {wsStatus}
@@ -179,36 +207,52 @@ export default function CommandPage() {
             type="button"
             className="btn btn-primary"
             onClick={handleReoptimize}
-            disabled={busy}
+            disabled={busy || !incident || dataSource !== "live"}
           >
             {busy ? "Optimizing..." : "Re-optimize"}
           </button>
         </div>
       </div>
 
-      <div className="alert alert-info row-between">
-        <span>
-          <strong>Incident {incident.id}:</strong> {incident.victim_count} victims (reports:{" "}
-          {incident.report_count}
-          {incident.count_conflict ? " · COUNT CONFLICT — kept max, never summed" : ""}) ·
-          Last event: {lastEvent}
-        </span>
-        {incidents.length > 1 && (
-          <select
-            className="select"
-            style={{ width: "auto" }}
-            value={incident.id}
-            onChange={(e) => void handleSelectIncident(e.target.value)}
-            aria-label="Select incident"
-          >
-            {incidents.map((inc) => (
-              <option key={inc.id} value={inc.id}>
-                {inc.id} ({inc.victim_count} victims)
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
+      {dataSource === "loading" ? (
+        <div className="alert alert-info">Connecting to backend...</div>
+      ) : incident ? (
+        <div className="alert alert-info row-between">
+          <span>
+            <strong>Incident {incident.id}:</strong> {incident.victim_count} victims (reports:{" "}
+            {incident.report_count}
+            {incident.count_conflict ? " · COUNT CONFLICT — kept max, never summed" : ""}) ·
+            Last event: {lastEvent}
+          </span>
+          {incidents.length > 1 && (
+            <select
+              className="select"
+              style={{ width: "auto" }}
+              value={incident.id}
+              onChange={(e) => void handleSelectIncident(e.target.value)}
+              aria-label="Select incident"
+            >
+              {incidents.map((inc) => (
+                <option key={inc.id} value={inc.id}>
+                  {inc.id} ({inc.victim_count} victims)
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      ) : (
+        <div className="card row-between">
+          <div>
+            <strong>No incidents yet</strong>
+            <div className="muted">
+              The live backend is connected and has no active incidents.
+            </div>
+          </div>
+          <Link href="/caller" className="btn btn-primary">
+            Report an incident
+          </Link>
+        </div>
+      )}
 
       <CommandMap
         incident={incident}

@@ -56,7 +56,7 @@ class TextIntakeRequest(BaseModel):
     lat: float = Field(..., ge=-90.0, le=90.0)
     lng: float = Field(..., ge=-180.0, le=180.0)
     direction: str | None = None
-    victim_count: int = Field(default=1, ge=1, le=50)
+    victim_count: int | None = Field(default=None, ge=1, le=50)
     injury_tags: list[str] = Field(default_factory=list)
     hazards: list[str] = Field(default_factory=list)
     can_walk: bool | None = None

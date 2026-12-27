@@ -383,3 +383,181 @@ def test_default_genai_client_enforces_timeout_and_single_attempt(
         "timeout": 9500,
         "retry_options": {"attempts": 1},
     }
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_count", "expected_unresponsive", "expected_hazards", "expected_tags"),
+    [
+        (
+            "Mukarba flyover ke paas takkar, 5 log ghayal, ek behosh",
+            5,
+            True,
+            {"vehicle_collision"},
+            set(),
+        ),
+        (
+            "मुकरबा फ्लाईओवर के पास टक्कर, 5 लोग घायल, एक बेहोश",
+            5,
+            True,
+            {"vehicle_collision"},
+            set(),
+        ),
+        (
+            "मुकरबा फ्लाईओवर के पास टक्कर, ५ लोग घायल, एक बेहोश",
+            5,
+            True,
+            {"vehicle_collision"},
+            set(),
+        ),
+        (
+            "Collision near Mukarba flyover, 5 people injured, one unconscious",
+            5,
+            True,
+            {"vehicle_collision"},
+            set(),
+        ),
+        (
+            "तीन लोग घायल, एक के सिर में चोट और बहुत खून बह रहा है",
+            3,
+            None,
+            set(),
+            {"head_injury", "severe_bleeding"},
+        ),
+    ],
+)
+def test_hindi_english_hinglish_without_key_extract_count_and_single_victim_state(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    expected_count: int,
+    expected_unresponsive: bool | None,
+    expected_hazards: set[str],
+    expected_tags: set[str],
+) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+
+    res = extract_intake_from_text(text, lat=LAT, lng=LNG, reported_at=NOW)
+    assert res.used_fallback is True
+    assert res.report.victim_count == expected_count
+    # Only one observation carries the described victim's state — never copied across all victims.
+    assert len(res.report.observations) == 1
+    assert res.report.observations[0].unresponsive is expected_unresponsive
+    assert expected_hazards.issubset(set(res.report.hazards))
+    assert expected_tags.issubset(set(res.report.observations[0].injury_tags))
+    assert "priority" not in res.report.model_dump()
+
+
+@pytest.mark.parametrize(
+    ("text", "language_label"),
+    [
+        ("Mukarba flyover ke paas takkar, 5 log ghayal, ek behosh", "hinglish"),
+        ("मुकरबा फ्लाईओवर के पास टक्कर, 5 लोग घायल, एक बेहोश", "hindi"),
+        ("Collision near Mukarba flyover, 5 people injured, one unconscious", "english"),
+    ],
+)
+def test_hindi_english_hinglish_with_key_uses_ai_and_honors_explicit_victim_override(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    language_label: str,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-present")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-test-env-model")
+    ai_payload = _valid_ai_payload(
+        victim_count=5,
+        observations=[
+            {
+                "label": "V1",
+                "injury_tags": [],
+                "can_walk": None,
+                "unresponsive": True,
+                "abnormal_breathing": None,
+                "heavy_bleeding": None,
+                "airway_compromised": None,
+                "uncontrolled_bleeding": None,
+            }
+        ],
+        hazards=["vehicle_collision"],
+    )
+    fake_client = _FakeClient(output_text=json.dumps(ai_payload))
+
+    # Untouched victim_count (None) keeps AI count (5) and single unresponsive victim.
+    res_auto = extract_intake_from_text(
+        text,
+        lat=LAT,
+        lng=LNG,
+        reported_at=NOW,
+        client=fake_client,
+    )
+    assert res_auto.used_fallback is False, language_label
+    assert res_auto.report.victim_count == 5, language_label
+    assert len(res_auto.report.observations) == 1
+    assert res_auto.report.observations[0].unresponsive is True
+
+    # Explicit user override (2) wins over AI text count (5).
+    res_override = extract_intake_from_text(
+        text,
+        lat=LAT,
+        lng=LNG,
+        reported_at=NOW,
+        buttons=ButtonFallbackInput(victim_count=2),
+        client=fake_client,
+    )
+    assert res_override.used_fallback is False, language_label
+    assert res_override.report.victim_count == 2, language_label
+
+
+def test_intake_text_api_untouched_vs_override_and_single_unresponsive_victim(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from backend.app.core.state import RuntimeConfig, StateStore
+    from backend.app.main import create_app
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+
+    db_path = tmp_path / "intake_text_count.db"
+    store = StateStore(RuntimeConfig(database_url=f"sqlite:///{db_path.as_posix()}"))
+    app = create_app(state_store=store)
+    try:
+        with TestClient(app) as client:
+            # Untouched victim_count (omitted / null) -> text count 5, only V1 RED/unresponsive.
+            r1 = client.post(
+                "/intake/text",
+                json={
+                    "text": "Mukarba flyover ke paas takkar, 5 log ghayal, ek behosh",
+                    "lat": LAT,
+                    "lng": LNG,
+                    "victim_count": None,
+                },
+            )
+            assert r1.status_code == 201
+            inc1 = r1.json()["incident"]
+            assert inc1["victim_count"] == 5
+            assert len(inc1["victims"]) == 5
+            assert inc1["victims"][0]["priority"] == "RED"
+            assert inc1["victims"][0]["obeys_commands"] is False
+            for other in inc1["victims"][1:]:
+                assert other["priority"] == "YELLOW"
+                assert other["obeys_commands"] is None
+
+            # Explicit user override (victim_count=2) overrides text count (5).
+            r2 = client.post(
+                "/intake/text",
+                json={
+                    "text": "Collision near Rohini, 5 people injured, one unconscious",
+                    "lat": 28.72,
+                    "lng": 77.11,
+                    "victim_count": 2,
+                },
+            )
+            assert r2.status_code == 201
+            inc2 = r2.json()["incident"]
+            assert inc2["victim_count"] == 2
+            assert len(inc2["victims"]) == 2
+            assert inc2["victims"][0]["priority"] == "RED"
+            assert inc2["victims"][1]["priority"] == "YELLOW"
+    finally:
+        store.close()
