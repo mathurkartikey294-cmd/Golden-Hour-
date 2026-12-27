@@ -108,4 +108,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
 ### 2026-12-27 — T20 (Pushpit — Phase 2)
 - **Changed:** Implemented rule-based zero-PII blood bank and fire/police alert engine (`should_alert_blood_bank`, `should_alert_fire`, `should_alert_police`, `MultiAgencyNotifier` restricted to env test chat IDs with dry-run fallback) and `build_incident_replay` timeline reconstructor in `backend/app/alerts/notifier.py`. Added `GET /events`, `GET /incidents/{id}/events`, and `POST /incidents/{id}/alerts/evaluate` in `backend/app/api/routes.py`, plus `backend/tests/test_alerts_replay.py`.
 - **Left:** Connect real test-chat IDs in local `.env` for live Telegram delivery tests; Kartikey to review and merge PR into `main` (Phase 2 branch).
+
+### 2026-12-27 — T19 (Pushpit — Phase 2)
+- **Changed:** Implemented compact zero-PII binary/ASCII SMS fallback codec (23-byte raw / 32-byte Base64 ASCII `IntakeReport`, compact `<50 byte` hospital responses, CRC-16 integrity verification) and `SimulatedSmsGateway` (strict `<50 byte` enforcement + drop/corrupt fault hooks) in `backend/app/sms/codec.py`. Added `backend/tests/test_sms.py`.
+- **Left:** Kartikey to review and merge PR into `main` (Phase 2 branch; `T13` live 3× demo runs still pending per task board).
 - **Problems:** None.
