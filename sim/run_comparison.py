@@ -139,6 +139,8 @@ class BenchmarkConfig:
     hospital_timeout_sec: int = 45
     unknown_hospital_penalty_min: float = 25.0
     als_max_extra_wait_min: float = 8.0
+    route_lock_min: float = 5.0
+    stabilize_transfer_penalty_min: float = 4.0
     # Priority objective weights (Rule 10 configurable heuristics).
     weight_red: int = 10
     weight_yellow: int = 3
@@ -192,6 +194,8 @@ class EvaluatedPlan:
     assigned_count: int
     unassigned_count: int
     capability_mismatch_count: int
+    stabilization_stop_count: int
+    unexpected_capability_mismatch_count: int
     divert_violation_count: int
     als_preferred_missed_count: int
     black_assigned_count: int
@@ -200,6 +204,7 @@ class EvaluatedPlan:
     call_hospital_count: int
     call_hospital_missing_count: int
     max_trip_number: int
+    solver_status: str = "other"
     per_victim_total_min: dict[str, float] = field(default_factory=dict)
 
 
@@ -273,6 +278,10 @@ class SolverAggregate:
     total_unassigned: int
     total_planned_capability_mismatches: int
     total_realized_capability_mismatches: int
+    total_planned_stabilization_stops: int
+    total_realized_stabilization_stops: int
+    total_planned_unexpected_mismatches: int
+    total_realized_unexpected_mismatches: int
     total_divert_violations: int
     total_als_preferred_missed: int
     total_black_assigned: int
@@ -281,6 +290,9 @@ class SolverAggregate:
     total_call_hospital: int
     total_call_hospital_missing: int
     max_trip_number: int
+    optimal_status_count: int
+    feasible_status_count: int
+    fallback_status_count: int
     error_count: int
 
     def to_dict(self) -> dict[str, Any]:
@@ -1003,16 +1015,23 @@ def greedy(
                 als_note = "BLS fallback (no ALS)"
 
         capable = [h for h in hospitals if _hospital_meets_capabilities(h, victim.required_capabilities)]
-        if not capable:
-            if victim.unstable:
-                trauma_h = [h for h in hospitals if "trauma" in h.capabilities]
-                capable = trauma_h if trauma_h else list(hospitals)
-            else:
-                continue
-
         if victim.unstable:
-            pool = capable
+            # ADR-011 Two-Tier Routing (matches optimizer.py): allow trauma-capable
+            # stabilization ERs so both solvers optimize under the same rulebook.
+            trauma_h = [
+                h for h in hospitals if "trauma" in {c.strip().lower() for c in h.capabilities}
+            ]
+            if capable:
+                capable_ids = {h.id for h in capable}
+                pool = list(capable)
+                for th in trauma_h:
+                    if th.id not in capable_ids:
+                        pool.append(th)
+            else:
+                pool = trauma_h if trauma_h else list(hospitals)
         else:
+            if not capable:
+                continue
             non_divert = [h for h in capable if h.status != HospitalStatus.DIVERT]
             pool = non_divert if non_divert else capable
 
@@ -1034,8 +1053,17 @@ def greedy(
                 if (h.status == HospitalStatus.DIVERT and not victim.unstable)
                 else 0.0
             )
+            transfer_pen = (
+                config.stabilize_transfer_penalty_min
+                if (
+                    victim.unstable
+                    and bool(capable)
+                    and not _hospital_meets_capabilities(h, victim.required_capabilities)
+                )
+                else 0.0
+            )
             total_min = round(eta_scene + config.loading_time_min + drive_min + queue_min, 2)
-            effective_score = round(total_min + unknown_pen + divert_pen, 2)
+            effective_score = round(total_min + unknown_pen + divert_pen + transfer_pen, 2)
             # Rule 13: PM-RAHAT breaks exact ties only, never above capability or score.
             return (
                 effective_score,
@@ -1056,6 +1084,14 @@ def greedy(
             "greedy severity-ordered",
             f"caps={victim.required_capabilities or ['any']}",
         ]
+        if (
+            victim.unstable
+            and bool(capable)
+            and not _hospital_meets_capabilities(best_h, victim.required_capabilities)
+        ):
+            reasons.append("two-tier: nearest stabilization ER (secondary transfer for definitive care)")
+        elif not capable and victim.unstable:
+            reasons.append("UNSTABLE fallback hospital")
         if als_note:
             reasons.append(als_note)
         if best_h.designated:
@@ -1240,6 +1276,7 @@ def evaluate_assignments(
     objective = 0.0
     per_victim_total: dict[str, float] = {}
     cap_mismatches = 0
+    stabilization_stops = 0
     divert_violations = 0
     call_hospital_count = 0
     call_hospital_missing = 0
@@ -1264,6 +1301,17 @@ def evaluate_assignments(
         total_min = round(eta_scene_min + loading_min + drive_min + queue_min, 2)
         per_victim_total[victim_id] = total_min
 
+        meets_full_caps = _hospital_meets_capabilities(hospital, victim.required_capabilities)
+        is_two_tier_stab = (
+            not meets_full_caps
+            and victim.unstable
+            and "trauma" in {c.strip().lower() for c in hospital.capabilities}
+        )
+        has_full_capable_in_eval = any(
+            _hospital_meets_capabilities(h, victim.required_capabilities)
+            for h in evaluated_hospitals
+        )
+
         unknown_pen = (
             config.unknown_hospital_penalty_min if hospital.status == HospitalStatus.UNKNOWN else 0.0
         )
@@ -1272,10 +1320,19 @@ def evaluate_assignments(
             if (hospital.status == HospitalStatus.DIVERT and not victim.unstable)
             else 0.0
         )
-        objective += config.priority_weight(victim.priority) * (total_min + unknown_pen + divert_pen)
+        transfer_pen = (
+            config.stabilize_transfer_penalty_min
+            if (is_two_tier_stab and has_full_capable_in_eval)
+            else 0.0
+        )
+        objective += config.priority_weight(victim.priority) * (
+            total_min + unknown_pen + divert_pen + transfer_pen
+        )
 
-        if not _hospital_meets_capabilities(hospital, victim.required_capabilities):
+        if not meets_full_caps:
             cap_mismatches += 1
+            if is_two_tier_stab:
+                stabilization_stops += 1
         if not victim.unstable and hospital.status == HospitalStatus.DIVERT:
             has_non_divert_capable = any(
                 h.status != HospitalStatus.DIVERT
@@ -1296,6 +1353,16 @@ def evaluate_assignments(
     unassigned_count = max(0, len(expected_victims) - assigned_count)
     totals = list(per_victim_total.values())
 
+    reasons_joined = [a.reason for a in accepted]
+    if any("greedy fallback" in r for r in reasons_joined):
+        solver_status = "fallback"
+    elif any("CP-SAT feasible" in r for r in reasons_joined):
+        solver_status = "feasible"
+    elif any("CP-SAT optimal" in r for r in reasons_joined):
+        solver_status = "optimal"
+    else:
+        solver_status = "other"
+
     return EvaluatedPlan(
         objective=round(objective, 2),
         unweighted_avg_min=round(sum(totals) / len(totals), 2) if totals else 0.0,
@@ -1304,6 +1371,8 @@ def evaluate_assignments(
         assigned_count=assigned_count,
         unassigned_count=unassigned_count,
         capability_mismatch_count=cap_mismatches,
+        stabilization_stop_count=stabilization_stops,
+        unexpected_capability_mismatch_count=cap_mismatches - stabilization_stops,
         divert_violation_count=divert_violations,
         als_preferred_missed_count=als_missed,
         black_assigned_count=black_assigned,
@@ -1312,6 +1381,7 @@ def evaluate_assignments(
         call_hospital_count=call_hospital_count,
         call_hospital_missing_count=call_hospital_missing,
         max_trip_number=max_trip_number,
+        solver_status=solver_status,
         per_victim_total_min=per_victim_total,
     )
 
@@ -1335,6 +1405,11 @@ def _detect_worse_cases(
             base = row[base_name]
             reasons: list[str] = []
             deltas: dict[str, float] = {}
+
+            d_obj = round(cand.planned.objective - base.planned.objective, 2)
+            if d_obj > _EPS:
+                reasons.append("planned_objective_worse")
+                deltas["planned_objective_delta"] = d_obj
 
             d_avg = round(cand.planned.unweighted_avg_min - base.planned.unweighted_avg_min, 2)
             if d_avg > _EPS:
@@ -1427,6 +1502,14 @@ def _aggregate_solver(solver_name: str, results: Sequence[SolverScenarioResult])
         total_unassigned=sum(r.planned.unassigned_count for r in results),
         total_planned_capability_mismatches=sum(r.planned.capability_mismatch_count for r in results),
         total_realized_capability_mismatches=sum(r.realized.capability_mismatch_count for r in results),
+        total_planned_stabilization_stops=sum(r.planned.stabilization_stop_count for r in results),
+        total_realized_stabilization_stops=sum(r.realized.stabilization_stop_count for r in results),
+        total_planned_unexpected_mismatches=sum(
+            r.planned.unexpected_capability_mismatch_count for r in results
+        ),
+        total_realized_unexpected_mismatches=sum(
+            r.realized.unexpected_capability_mismatch_count for r in results
+        ),
         total_divert_violations=sum(r.planned.divert_violation_count for r in results),
         total_als_preferred_missed=sum(r.planned.als_preferred_missed_count for r in results),
         total_black_assigned=sum(r.planned.black_assigned_count for r in results),
@@ -1435,6 +1518,9 @@ def _aggregate_solver(solver_name: str, results: Sequence[SolverScenarioResult])
         total_call_hospital=sum(r.planned.call_hospital_count for r in results),
         total_call_hospital_missing=sum(r.planned.call_hospital_missing_count for r in results),
         max_trip_number=max((r.planned.max_trip_number for r in results), default=0),
+        optimal_status_count=sum(1 for r in results if r.planned.solver_status == "optimal"),
+        feasible_status_count=sum(1 for r in results if r.planned.solver_status == "feasible"),
+        fallback_status_count=sum(1 for r in results if r.planned.solver_status == "fallback"),
         error_count=sum(1 for r in results if r.error is not None),
     )
 
@@ -1601,20 +1687,26 @@ def run_benchmark(
 
 def _format_aggregate_table(aggregates: dict[str, SolverAggregate], solvers: Sequence[str]) -> list[str]:
     lines = [
-        "| Solver | N | Planned Obj | Realized Obj | Plan Avg (min) | Real Avg (min) | Plan Worst Avg (min) | Real Worst Avg (min) | Max Worst (Real) | RT Mean/P95/Max (ms) | Unassigned | Plan/Real Cap Miss | Call Hosp | Divert Viol | ALS Miss | Max Trip |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---|---:|---:|---:|---:|",
+        "| Solver | N | Planned Obj | Realized Obj | Plan Avg (min) | Real Avg (min) | Plan Worst Avg (min) | Real Worst Avg (min) | Max Worst (Real) | RT Mean/P95/Max (ms) | Unassigned | Plan/Real True Miss | Plan/Real 2-Tier Stab | Call Hosp | Divert Viol | ALS Miss | Max Trip | OPT/FEAS/FB |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---|---|---:|---:|---:|---:|---|",
     ]
     for name in solvers:
         a = aggregates[name]
+        status_col = (
+            f"{a.optimal_status_count}/{a.feasible_status_count}/{a.fallback_status_count}"
+            if (a.optimal_status_count + a.feasible_status_count + a.fallback_status_count) > 0
+            else "n/a"
+        )
         lines.append(
             f"| `{name}` | {a.scenario_count} | {a.mean_planned_objective:.2f} | "
             f"{a.mean_realized_objective:.2f} | {a.mean_planned_unweighted_avg_min:.2f} | "
             f"{a.mean_realized_unweighted_avg_min:.2f} | {a.mean_planned_worst_victim_min:.2f} | "
             f"{a.mean_realized_worst_victim_min:.2f} | {a.max_realized_worst_victim_min:.2f} | "
             f"{a.runtime_mean_ms:.3f}/{a.runtime_p95_ms:.3f}/{a.runtime_max_ms:.3f} | "
-            f"{a.total_unassigned} | {a.total_planned_capability_mismatches}/{a.total_realized_capability_mismatches} | "
+            f"{a.total_unassigned} | {a.total_planned_unexpected_mismatches}/{a.total_realized_unexpected_mismatches} | "
+            f"{a.total_planned_stabilization_stops}/{a.total_realized_stabilization_stops} | "
             f"{a.total_call_hospital} | {a.total_divert_violations} | {a.total_als_preferred_missed} | "
-            f"{a.max_trip_number} |"
+            f"{a.max_trip_number} | {status_col} |"
         )
     return lines
 
@@ -1682,7 +1774,14 @@ def format_markdown_report(result: BenchmarkResult) -> str:
         f"`loading_time_min={result.config.loading_time_min:g}`, "
         f"`unknown_hospital_penalty_min={result.config.unknown_hospital_penalty_min:g}`, "
         f"`als_max_extra_wait_min={result.config.als_max_extra_wait_min:g}`, "
+        f"`stabilize_transfer_penalty_min={result.config.stabilize_transfer_penalty_min:g}`, "
         f"`weights=({result.config.weight_red}/{result.config.weight_yellow}/{result.config.weight_green})`",
+        "- **Columns:** `True Miss` = non-two-tier capability mismatch; `2-Tier Stab` = intentional ADR-011 "
+        "`UNSTABLE` stabilization ER stop (trauma-capable); `OPT/FEAS/FB` = proven `OPTIMAL` / hit time limit "
+        "(`FEASIBLE`) / `greedy fallback`.",
+        "- **Queue-order nuance:** CP-SAT allocates resus bays and head-injury CT slots in triage-priority "
+        "order (`RED` > `YELLOW` > `GREEN`), while `evaluate_assignments` simulates queues in arrival order; "
+        "scenarios where CP-SAT beats `greedy` internally can therefore still differ slightly under arrival-order evaluation.",
     ]
     for note in result.notes:
         lines.append(f"- **Note:** {note}")

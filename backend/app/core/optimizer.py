@@ -743,14 +743,151 @@ def _assemble_assignments(
     return ordered
 
 
+_ChosenMap = dict[str, tuple[Ambulance, Hospital, float, float, float, int, AssignmentStatus]]
+
+
+def _solution_objective_ticks(
+    data: _ProblemData,
+    chosen: _ChosenMap,
+    *,
+    max_trips: int,
+) -> tuple[int, bool, bool]:
+    """Compute exact CP-SAT objective ticks for a candidate solution.
+
+    Returns ``(objective_ticks, within_max_trips, satisfies_pass1_als_rule)``.
+    Bay and head-injury slots are allocated per hospital in priority-weight order
+    to match the CP-SAT slot model (``RED`` > ``YELLOW`` > ``GREEN``).
+    """
+    queue_pen_t = _to_ticks(data.queue_penalty_min)
+    loading_t = _to_ticks(data.loading_min)
+    als_extra_t = _to_ticks(data.als_max_extra_min)
+    switch_pen_t = _to_ticks(data.reroute_threshold_min) + 5
+    primary_mult = max(1000, 20 * max(1, len(data.pending_victims)) + 100)
+    drive_t = {hid: _to_ticks(mins) for hid, mins in data.scene_to_hosp_min.items()}
+    drop_ret_t = {hid: _to_ticks(mins) for hid, mins in data.drop_and_return_min.items()}
+    init_wait_t = {aid: _to_ticks(mins) for aid, mins in data.initial_wait_min.items()}
+    amb_scene_t = {aid: _to_ticks(mins) for aid, mins in data.amb_to_scene_min.items()}
+
+    # Compute exact integer-tick ETAs for free trips from the chosen assignments.
+    free_by_amb: dict[str, list[tuple[int, Victim, Hospital]]] = {a.id: [] for a in data.ambulances}
+    within_max_trips = True
+    for victim in data.free_victims:
+        entry = chosen.get(victim.id)
+        if entry is None:
+            return (0, False, False)
+        amb, hosp, _, _, _, trip_number, _ = entry
+        k = trip_number - data.amb_base_trip[amb.id]
+        if k < 1 or k > max_trips:
+            within_max_trips = False
+        free_by_amb[amb.id].append((k, victim, hosp))
+
+    exact_eta_t: dict[str, int] = {}
+    free_trip1_als_eta: dict[str, int] = {}
+    free_trip1_als_used_by_prefer: set[str] = set()
+    for victim in data.pending_victims:
+        lock = data.locked_by_victim.get(victim.id)
+        if lock is not None:
+            exact_eta_t[victim.id] = _to_ticks(lock.eta_scene_min)
+
+    for amb in data.ambulances:
+        last_lock = data.last_locked_by_amb.get(amb.id)
+        if last_lock is None:
+            cur_eta_t = init_wait_t[amb.id] + amb_scene_t[amb.id]
+            if amb.type == AmbulanceType.ALS:
+                free_trip1_als_eta[amb.id] = cur_eta_t
+        else:
+            lock_hosp = chosen[last_lock.victim.id][1]
+            cur_eta_t = max(
+                init_wait_t[amb.id],
+                _to_ticks(last_lock.eta_scene_min) + drop_ret_t[lock_hosp.id],
+            )
+        rows = sorted(free_by_amb[amb.id], key=lambda item: item[0])
+        for expected_k, (k, victim, hosp) in enumerate(rows, start=1):
+            if k != expected_k:
+                within_max_trips = False
+            exact_eta_t[victim.id] = cur_eta_t
+            if k == 1 and amb.id in free_trip1_als_eta and _prefer_als(victim):
+                free_trip1_als_used_by_prefer.add(amb.id)
+            cur_eta_t += drop_ret_t[hosp.id]
+
+    # Check Pass-1 ALS rule (constant free trip-1 ALS units).
+    satisfies_als = True
+    if data.als_ambulances and data.bls_ambulances and free_trip1_als_eta:
+        for victim in data.free_victims:
+            if not _prefer_als(victim):
+                continue
+            amb = chosen[victim.id][0]
+            if amb.type != AmbulanceType.BLS:
+                continue
+            v_eta_t = exact_eta_t[victim.id]
+            for als_id, als_eta_t in free_trip1_als_eta.items():
+                if als_id not in free_trip1_als_used_by_prefer and v_eta_t + als_extra_t >= als_eta_t:
+                    satisfies_als = False
+                    break
+            if not satisfies_als:
+                break
+
+    # Allocate bay and head-injury slots per hospital in priority-weight order.
+    by_hosp: dict[str, list[Victim]] = {h.id: [] for h in data.hospitals}
+    for victim in data.pending_victims:
+        by_hosp[chosen[victim.id][1].id].append(victim)
+
+    queue_t_by_victim: dict[str, int] = {v.id: 0 for v in data.pending_victims}
+    for hosp in data.hospitals:
+        vh = sorted(
+            by_hosp[hosp.id],
+            key=lambda v: (-data.weights.for_priority(v.priority), 0 if v.unstable else 1, v.id),
+        )
+        if not vh:
+            continue
+        arrived_tot = data.arrived_total[hosp.id]
+        free_cap = max(0, hosp.free_resus_bays - arrived_tot)
+        base_overflow = max(0, arrived_tot - hosp.free_resus_bays)
+        for idx, victim in enumerate(vh):
+            if idx >= free_cap:
+                slot = idx - free_cap + 1
+                queue_t_by_victim[victim.id] += (base_overflow + slot) * queue_pen_t
+        vh_head = [v for v in vh if _is_head_injury(v)]
+        arrived_h = data.arrived_head[hosp.id]
+        for j, victim in enumerate(vh_head):
+            queue_t_by_victim[victim.id] += (arrived_h + j) * queue_pen_t
+
+    total_obj = 0
+    for victim in data.pending_victims:
+        amb, hosp = chosen[victim.id][0], chosen[victim.id][1]
+        w = data.weights.for_priority(victim.priority)
+        keep_hid = data.eligible_keep_hospital.get(victim.id)
+        status_pen_t = _to_ticks(
+            _status_penalty_min(victim, hosp, data)
+            + data.transfer_penalty_by_vh.get((victim.id, hosp.id), 0.0)
+        )
+        switch_t = switch_pen_t if (keep_hid is not None and hosp.id != keep_hid) else 0
+        eff_t = (
+            exact_eta_t[victim.id]
+            + loading_t
+            + drive_t[hosp.id]
+            + queue_t_by_victim[victim.id]
+            + status_pen_t
+            + switch_t
+        )
+        total_obj += primary_mult * w * eff_t
+        if hosp.designated:
+            total_obj -= _DESIGNATED_TIE_BONUS
+        if _prefer_als(victim) and victim.id not in data.locked_by_victim and amb.type == AmbulanceType.ALS:
+            total_obj -= _ALS_TIE_BONUS * (2 if victim.unstable else 1)
+
+    return total_obj, within_max_trips, satisfies_als
+
+
 def _solve_cp_sat_once(
     data: _ProblemData,
     *,
     time_limit_sec: float,
     forced_als_victims: set[str],
+    hint_chosen: _ChosenMap | None = None,
 ) -> tuple[
     str,
-    dict[str, tuple[Ambulance, Hospital, float, float, float, int, AssignmentStatus]],
+    _ChosenMap,
     dict[tuple[str, int], tuple[int, bool, bool]],
 ] | None:
     """Build and solve one deterministic CP-SAT pass.
@@ -879,6 +1016,7 @@ def _solve_cp_sat_once(
     victim_eta_var: dict[str, cp_model.IntVar] = {}
     victim_on_bls: dict[str, cp_model.IntVar] = {}
     constant_first_eta: dict[str, int] = {}
+    als_free_or_nonred: dict[str, cp_model.IntVar] = {}
 
     for victim in data.pending_victims:
         lock = data.locked_by_victim.get(victim.id)
@@ -971,7 +1109,6 @@ def _solve_cp_sat_once(
                 amb for amb in data.als_ambulances if amb.id in constant_first_eta
             ]
             if free_trip1_als:
-                als_free_or_nonred: dict[str, cp_model.IntVar] = {}
                 prefer_als_free = [v for v in data.free_victims if _prefer_als(v)]
                 for amb in free_trip1_als:
                     bvar = model.NewBoolVar(f"alsavail_{amb.id}_1")
@@ -1033,6 +1170,116 @@ def _solve_cp_sat_once(
                     obj_terms.append(-als_bonus * trip_assign[(victim.id, amb.id, k)])
 
     model.Minimize(sum(obj_terms))
+
+    # Warm-start CP-SAT with a deterministic hint (greedy in Pass 1) using exact
+    # integer-tick ETAs and priority-ordered queue slots so hitting the time limit
+    # never forces CP-SAT to return a worse answer than the greedy baseline.
+    if hint_chosen is not None and all(v.id in hint_chosen for v in data.pending_victims):
+        for victim in data.pending_victims:
+            chosen_hid = hint_chosen[victim.id][1].id
+            for hosp in data.pool_by_victim[victim.id]:
+                model.AddHint(hosp_var[(victim.id, hosp.id)], 1 if hosp.id == chosen_hid else 0)
+
+        for hosp in data.hospitals:
+            vh = sorted(
+                victims_for_hosp[hosp.id],
+                key=lambda v: (-data.weights.for_priority(v.priority), 0 if v.unstable else 1, v.id),
+            )
+            if not vh:
+                continue
+            assigned_here = [v for v in vh if hint_chosen[v.id][1].id == hosp.id]
+            free_cap = max(0, hosp.free_resus_bays - data.arrived_total[hosp.id])
+            n_overflow = max(0, len(vh) - free_cap)
+            slot_indices = ([0] if free_cap > 0 else []) + list(range(1, n_overflow + 1))
+            victim_bay_slot: dict[str, int] = {}
+            for idx, v in enumerate(assigned_here):
+                victim_bay_slot[v.id] = 0 if idx < free_cap else (idx - free_cap + 1)
+            for v in vh:
+                chosen_slot = victim_bay_slot.get(v.id)
+                for s in slot_indices:
+                    model.AddHint(bay_slot_vars[(v.id, hosp.id, s)], 1 if s == chosen_slot else 0)
+
+            vh_head = [v for v in vh if _is_head_injury(v)]
+            if vh_head:
+                assigned_head_here = [v for v in vh_head if hint_chosen[v.id][1].id == hosp.id]
+                victim_head_slot = {v.id: j for j, v in enumerate(assigned_head_here)}
+                for v in vh_head:
+                    chosen_j = victim_head_slot.get(v.id)
+                    for j in range(len(vh_head)):
+                        model.AddHint(head_slot_vars[(v.id, hosp.id, j)], 1 if j == chosen_j else 0)
+
+        if n_free > 0 and max_trips > 0:
+            free_by_amb: dict[str, list[tuple[int, Victim, Hospital]]] = {
+                a.id: [] for a in data.ambulances
+            }
+            for victim in data.free_victims:
+                if victim.id in forced_als_victims:
+                    amb_hint = hint_chosen[victim.id][0]
+                    if amb_hint.type != AmbulanceType.ALS:
+                        continue
+                amb, hosp, _, _, _, trip_number, _ = hint_chosen[victim.id]
+                k = trip_number - data.amb_base_trip[amb.id]
+                free_by_amb[amb.id].append((k, victim, hosp))
+
+            hint_trip_used: dict[tuple[str, int], int] = {}
+            hint_trip_ret: dict[tuple[str, int], int] = {}
+            hint_trip_eta: dict[tuple[str, int], int] = {}
+            hint_victim_assign: dict[str, tuple[str, int]] = {}
+
+            for amb in data.ambulances:
+                last_lock = data.last_locked_by_amb.get(amb.id)
+                if last_lock is None:
+                    cur_eta_t = init_wait_t[amb.id] + amb_scene_t[amb.id]
+                else:
+                    lock_hosp = hint_chosen[last_lock.victim.id][1]
+                    cur_eta_t = max(
+                        init_wait_t[amb.id],
+                        _to_ticks(last_lock.eta_scene_min) + drop_ret_t[lock_hosp.id],
+                    )
+                rows = sorted(free_by_amb[amb.id], key=lambda item: item[0])
+                for k in range(1, max_trips + 1):
+                    hint_trip_eta[(amb.id, k)] = cur_eta_t
+                    if k <= len(rows):
+                        _, victim, hosp = rows[k - 1]
+                        r_t = drop_ret_t[hosp.id]
+                        hint_trip_used[(amb.id, k)] = 1
+                        hint_trip_ret[(amb.id, k)] = r_t
+                        hint_victim_assign[victim.id] = (amb.id, k)
+                        cur_eta_t += r_t
+                    else:
+                        hint_trip_used[(amb.id, k)] = 0
+                        hint_trip_ret[(amb.id, k)] = 0
+                    model.AddHint(trip_used[(amb.id, k)], hint_trip_used[(amb.id, k)])
+                    model.AddHint(trip_return[(amb.id, k)], hint_trip_ret[(amb.id, k)])
+                    model.AddHint(eta_scene_var[(amb.id, k)], hint_trip_eta[(amb.id, k)])
+
+            for victim in data.free_victims:
+                chosen_pair = hint_victim_assign.get(victim.id)
+                if chosen_pair is None:
+                    continue
+                for amb in data.ambulances:
+                    for k in range(1, max_trips + 1):
+                        model.AddHint(
+                            trip_assign[(victim.id, amb.id, k)],
+                            1 if chosen_pair == (amb.id, k) else 0,
+                        )
+                model.AddHint(victim_eta_var[victim.id], hint_trip_eta[chosen_pair])
+                on_bls_var = victim_on_bls.get(victim.id)
+                if on_bls_var is not None:
+                    model.AddHint(
+                        on_bls_var,
+                        1 if data.ambulance_by_id[chosen_pair[0]].type == AmbulanceType.BLS else 0,
+                    )
+            if data.als_ambulances and data.bls_ambulances:
+                prefer_als_ids = {v.id for v in data.free_victims if _prefer_als(v)}
+                for amb in data.als_ambulances:
+                    if amb.id in constant_first_eta:
+                        als_bvar = als_free_or_nonred.get(amb.id)
+                        if als_bvar is not None:
+                            used_by_prefer = any(
+                                hint_victim_assign.get(vid) == (amb.id, 1) for vid in prefer_als_ids
+                            )
+                            model.AddHint(als_bvar, 0 if used_by_prefer else 1)
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = float(time_limit_sec)
@@ -1265,16 +1512,32 @@ def optimize_incident(
     if not data.pending_victims:
         return _assemble_assignments(data, {}, "CP-SAT optimal")
 
+    greedy_chosen = _greedy_fallback(data)
+    max_trips = _max_free_trips(len(data.free_victims), len(data.ambulances))
     best_result = _solve_cp_sat_once(
         data,
         time_limit_sec=time_limit_sec,
         forced_als_victims=set(),
+        hint_chosen=greedy_chosen,
     )
     if best_result is None:
-        greedy_chosen = _greedy_fallback(data)
         return _assemble_assignments(data, greedy_chosen, "greedy fallback")
 
     status_label, chosen, als_trip_info = best_result
+
+    # Defense-in-depth: if Pass 1 hit the time limit (FEASIBLE, not proven OPTIMAL),
+    # never return a solution strictly worse than the valid greedy baseline.
+    if status_label == "CP-SAT feasible":
+        greedy_obj, greedy_trips_ok, greedy_als_ok = _solution_objective_ticks(
+            data, greedy_chosen, max_trips=max_trips
+        )
+        cp_obj, cp_trips_ok, _ = _solution_objective_ticks(
+            data, chosen, max_trips=max_trips
+        )
+        if greedy_trips_ok and greedy_als_ok and cp_trips_ok and greedy_obj < cp_obj:
+            return _assemble_assignments(
+                data, greedy_chosen, "greedy fallback (beat timed-out CP-SAT)"
+            )
 
     # Follow-up pass for multi-trip or in-flight ALS trips within `als_max_extra_wait_min`
     # without allowing Pass 1 to distort an earlier trip's hospital to hide an ALS unit.
@@ -1304,19 +1567,35 @@ def optimize_incident(
                 break
 
             trial_forced = forced_als | {promoted_id}
+            prev_obj, _, _ = _solution_objective_ticks(
+                data, chosen, max_trips=max_trips
+            )
             trial_result = _solve_cp_sat_once(
                 data,
                 time_limit_sec=time_limit_sec,
                 forced_als_victims=trial_forced,
+                hint_chosen=chosen,
             )
             if trial_result is None:
                 break
             t_label, t_chosen, t_als_info = trial_result
-            if t_chosen[promoted_id][2] <= prev_eta_map[promoted_id] + data.als_max_extra_min + _EPS:
-                forced_als = trial_forced
-                status_label, chosen, als_trip_info = t_label, t_chosen, t_als_info
-            else:
+            if t_chosen[promoted_id][2] > prev_eta_map[promoted_id] + data.als_max_extra_min + _EPS:
                 break
+            if t_label == "CP-SAT feasible":
+                promoted_victim = next(v for v in data.free_victims if v.id == promoted_id)
+                primary_mult = max(1000, 20 * max(1, len(data.pending_victims)) + 100)
+                max_allowed_delta = (
+                    primary_mult
+                    * data.weights.for_priority(promoted_victim.priority)
+                    * als_extra_t
+                )
+                trial_obj, _, _ = _solution_objective_ticks(
+                    data, t_chosen, max_trips=max_trips
+                )
+                if trial_obj > prev_obj + max_allowed_delta:
+                    break
+            forced_als = trial_forced
+            status_label, chosen, als_trip_info = t_label, t_chosen, t_als_info
 
     return _assemble_assignments(data, chosen, status_label)
 

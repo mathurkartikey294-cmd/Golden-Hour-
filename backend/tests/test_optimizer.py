@@ -1017,3 +1017,33 @@ def test_mid_transit_under_5min_route_lock_prevents_reroute_on_ct_down() -> None
     assert after[0].hospital_id == "H-MAIN"
     assert after[0].route_locked is True
     assert "ROUTE LOCKED (<5m to gate)" in after[0].reason
+
+
+def test_warm_start_never_loses_to_greedy_on_short_time_limit() -> None:
+    """Warm-starting CP-SAT with greedy prevents timeouts from returning worse plans."""
+    from sim.run_comparison import BenchmarkConfig, generate_scenarios, greedy
+
+    cfg_bench = BenchmarkConfig()
+    sc = next(s for s in generate_scenarios(count=100, seed=42, config=cfg_bench) if s.id == "BENCH-025")
+    g_res = greedy(sc.incident, sc.planning_hospitals, sc.ambulances, [], cfg_bench, set())
+    cp_res = optimize_incident(
+        sc.incident,
+        sc.planning_hospitals,
+        sc.ambulances,
+        [],
+        _cfg(),
+        routing_provider=HaversineRouter(),
+        time_limit_sec=0.05,
+    )
+    assert len(cp_res) == len(g_res)
+    from sim.run_comparison import evaluate_assignments
+
+    ev_g = evaluate_assignments(
+        sc.incident, sc.planning_hospitals, sc.planning_hospitals, sc.ambulances, g_res, cfg_bench
+    )
+    ev_cp = evaluate_assignments(
+        sc.incident, sc.planning_hospitals, sc.planning_hospitals, sc.ambulances, cp_res, cfg_bench
+    )
+    assert ev_cp.objective <= ev_g.objective + 1e-6
+    assert ev_cp.unexpected_capability_mismatch_count == 0
+

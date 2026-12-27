@@ -429,3 +429,73 @@ def test_als_miss_and_physical_max_trip_metrics() -> None:
     assert ev_piled.als_preferred_missed_count == 1
     assert ev_piled.max_trip_number == 2
 
+
+def test_two_tier_stabilization_separated_from_true_capability_mismatch() -> None:
+    now = rc.DEFAULT_BASE_TIME
+    cfg = rc.BenchmarkConfig(stabilize_transfer_penalty_min=4.0)
+    v_unstable = Victim(
+        id="V-UNS",
+        priority=Priority.RED,
+        provisional=False,
+        unstable=True,
+        injury_tags=["head_injury", "severe_bleeding"],
+        required_capabilities=["trauma", "ct", "neuro"],
+        triage_source=TriageSource.PARAMEDIC,
+    )
+    v_stable = Victim(
+        id="V-STB",
+        priority=Priority.YELLOW,
+        provisional=False,
+        unstable=False,
+        injury_tags=["head_injury"],
+        required_capabilities=["trauma", "ct", "neuro"],
+        triage_source=TriageSource.PARAMEDIC,
+    )
+    inc = Incident(
+        id="TT-1",
+        lat=28.7000,
+        lng=77.1500,
+        reported_at=now,
+        victim_count=2,
+        victims=[v_unstable, v_stable],
+        confidence=0.95,
+        status=IncidentStatus.OPEN,
+    )
+    h_close_er = Hospital(
+        id="H-ER",
+        name="Near Trauma Simulated (Fictional)",
+        lat=28.7050,
+        lng=77.1500,
+        capabilities=["trauma"],
+        free_resus_bays=2,
+        ct_available=False,
+        status=HospitalStatus.ACCEPT,
+        updated_at=now,
+        simulated=True,
+    )
+    h_far_neuro = Hospital(
+        id="H-NEURO",
+        name="Far Neuro Simulated (Fictional)",
+        lat=28.7900,
+        lng=77.2400,
+        capabilities=["trauma", "ct", "neuro"],
+        free_resus_bays=2,
+        ct_available=True,
+        status=HospitalStatus.ACCEPT,
+        updated_at=now,
+        simulated=True,
+    )
+    ambs = [
+        Ambulance(id="A1", type=AmbulanceType.ALS, lat=28.7000, lng=77.1500, available_at=now, simulated=True),
+        Ambulance(id="A2", type=AmbulanceType.BLS, lat=28.7000, lng=77.1500, available_at=now, simulated=True),
+    ]
+    g_res = rc.greedy(inc, [h_close_er, h_far_neuro], ambs, [], cfg, set())
+    by_vid = {a.victim_id: a for a in g_res}
+    assert by_vid["V-UNS"].hospital_id == "H-ER"
+    assert by_vid["V-STB"].hospital_id == "H-NEURO"
+    ev = rc.evaluate_assignments(inc, [h_close_er, h_far_neuro], [h_close_er, h_far_neuro], ambs, g_res, cfg)
+    assert ev.stabilization_stop_count == 1
+    assert ev.unexpected_capability_mismatch_count == 0
+    assert ev.capability_mismatch_count == 1
+
+
