@@ -1,4 +1,4 @@
-"""FastAPI entrypoint (T05, T07).
+"""FastAPI entrypoint (T05, T07, T18).
 
 Owner: Pushpit.
 """
@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.app.api.auth import AuthManager, SlidingWindowRateLimiter
 from backend.app.api.routes import AppServices, router
 from backend.app.api.ws import LiveConnectionManager
 from backend.app.core.state import OptimizerFn, RuntimeConfig, StateStore, default_optimize
@@ -24,12 +25,24 @@ def create_app(
     *,
     state_store: StateStore | None = None,
     optimizer_fn: OptimizerFn = default_optimize,
+    auth_manager: AuthManager | None = None,
+    intake_limiter: SlidingWindowRateLimiter | None = None,
 ) -> FastAPI:
-    """Create configured FastAPI app with injectable state store and optimizer."""
+    """Create configured FastAPI app with injectable state store, optimizer, auth, and limiter."""
     owns_store = state_store is None
     store = state_store or StateStore(RuntimeConfig.from_env())
     ws_manager = LiveConnectionManager()
-    services = AppServices(store=store, ws_manager=ws_manager, optimizer_fn=optimizer_fn)
+    resolved_auth = auth_manager if auth_manager is not None else AuthManager.from_env()
+    resolved_limiter = (
+        intake_limiter if intake_limiter is not None else SlidingWindowRateLimiter.from_env()
+    )
+    services = AppServices(
+        store=store,
+        ws_manager=ws_manager,
+        optimizer_fn=optimizer_fn,
+        auth=resolved_auth,
+        intake_limiter=resolved_limiter,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:

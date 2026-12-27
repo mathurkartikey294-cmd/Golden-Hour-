@@ -96,3 +96,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
   - Updated `docs/TASKS.md` (`T01`, `T13` → `IN_PROGRESS`).
 - **Left:** Pushpit's `T01` approval; `T06` `--with-t04` report generation in Python 3.11/3.12 venv; human-pasted WHO / Indian Red Cross text in `data/first_aid.json`; local `.env` keys (`GEMINI_API_KEY`, `GEMINI_MODEL`, optional Telegram token); executing `docs/DEMO.md` 3× in a row without edits.
 - **Problems:** Local Python `3.15-32` lacks `ortools`/`fastapi`/`httpx`; full integration smoke test `test_integration_t13.py` is verified via GitHub Actions CI on Python 3.11.
+
+### 2026-12-27 — T18 (Pushpit — Phase 2)
+- **Changed:** Implemented pure-stdlib `scrypt` password hashing, HMAC-SHA256 expiring bearer tokens, `DISPATCHER`/`CREW`/`HOSPITAL` RBAC with hospital/ambulance scope checks, spoof-proof audit `actor_id` enforcement, audit entries for login/denials/rate-limits, and `SlidingWindowRateLimiter` on public intake (`/intake`, `/intake/text`) + `/auth/login` in `backend/app/api/auth.py`, wired into `routes.py` and `main.py` gated by `AUTH_ENABLED` (default `false` so existing `T13` demo stays compatible). Added `backend/tests/test_auth_ratelimit.py`.
+- **Left:** Set `AUTH_ENABLED=true`, `AUTH_SECRET_KEY`, and `AUTH_USERS_JSON` in deployment env; Kartikey to review and merge PR into `main` (Phase 2 branch).
+- **Problems:** None.
