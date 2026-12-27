@@ -132,19 +132,25 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 
 | ID | Owner | Depends | Task | Done when | Status |
 |---|---|---|---|---|---|
-| T15 | Kartikey | T13 | 30–40 real Delhi hospitals: location and capabilities from public sources | Every entry has source URL and date; unknown stays unknown; live status labelled simulated | IN_PROGRESS |
-| T16 | Kartikey | T13 | OSRM road ETA with cache, haversine fallback, road-jam injection | Works with OSRM switched off | IN_PROGRESS |
-| T17 | Kartikey | T15, T16 | Stress test: 3 crashes, 50 victims, 15 ambulances, silent hospitals; solver time limit with greedy fallback | Report of runtime and quality, including failures | TODO |
+| T15 | Kartikey | T13 | 30–40 real Delhi hospitals: location and capabilities from public sources | Every entry has source URL and date; unknown stays unknown; live status labelled simulated | DONE |
+| T16 | Kartikey | T13 | OSRM road ETA with cache, haversine fallback, road-jam injection | Works with OSRM switched off | DONE |
+| T17 | Kartikey | T15, T16 | Stress test: 3 crashes, 50 victims, 15 ambulances, silent hospitals; solver time limit with greedy fallback | Report of runtime and quality, including failures | DONE |
 | T18 | Pushpit | T13 | Login and roles (dispatcher, crew, hospital), audit log, rate limit on public intake | Unauthorised actions rejected in tests | DONE |
 | T19 | Pushpit | T13 | Compact SMS fallback with a simulated gateway | Encode/decode tests; payload under 50 bytes | DONE |
 | T20 | Pushpit | T13 | Blood bank and fire/police alerts (test chats only) + event log API for replay | Alerts fire only on defined rules; an incident can be replayed from the log | DONE |
 | T23 | Pushpit | T18 | Deploy, one-command local run, demo reset | Fresh machine setup works; offline demo backup works | DONE |
-| T21 | Attishay | T13 | Intake evaluation on 100+ Hinglish/Hindi reports written by the team | Per-field accuracy and failure list published | TODO |
+| T21 | Attishay | T13 | Intake evaluation on 100+ Hinglish/Hindi reports written by the team | Per-field accuracy and failure list published | IN_REVIEW |
 | T22 | Attishay | T21 | Hinglish voice intake with text/button fallback | Tested with background noise | TODO |
 | T24 | Attishay | T21 | Photo hazard check (fire, smoke, rollover, trapped); non-diagnostic, dispatcher confirms | Tested on licensed or own images; media deleted after use | TODO |
 | T25 | Attishay | T20 | Replay scrubber and comparison dashboard | Replays `MCI-104` step by step | TODO |
 | T26 | All | T13 | Feedback from at least one ER doctor or paramedic (humans, not agents) | Notes and changes recorded in `docs/DECISIONS.md` | TODO |
 | T27 | All | T17, T26 | 10-slide PPT, demo script, backup video | Every number in the deck traces to a test report or source | TODO |
+
+### Phase 2 Verification Notes (2026-12-27)
+- **T15 (`DONE`):** `72/72` canonical `https://` hospital URLs (`0` unresolved redirects) + `2/2` README PM-RAHAT URLs; `36/36` Delhi NCT coords verified (`DEL-H16` filled; `H04/H05/H07/H09/H35/H28` refined); fail-safe `null`/`UNKNOWN`/`simulated: true` preserved; `backend/tests/test_hospitals_draft.py` green (`7 passed`). Human follow-ups before promoting over `data/hospitals.json`: field ER ambulance gate pins, direct capability checks on the 6 replaced `source_url`s (`DEL-H01/H03/H19/H28/H29/H30`), pin upgrades (`DEL-H11/H12/H26/H31`), and PM-RAHAT `designated` verification.
+- **T16 (`DONE`):** Hardened `OsrmRouter` (`parsed.hostname`/`parsed.port`/`?`/`#` URL check, `http.client.HTTPException` fallback, backward-clock TTL guard); `107` routing tests green (`test_routing.py` + `test_routing_osrm.py`); offline/unreachable fallback verified; live public `router.project-osrm.org` probe OK (`200`, `code=Ok`) while local `127.0.0.1:5000` is offline.
+- **T17 (`DONE`):** 3-crash, 50-victim (`47` non-`BLACK`, `3` `BLACK`), 15-ambulance, 36-hospital stress test recorded in `sim/stress_report.{md,json}` (`0` invariant violations across 6 modes; honest CP-SAT `FALLBACK` timeouts at `5s`/`0.05s`/`20s` loaded, `MCI-C` sequential starvation vs `22` independent overlaps, `261/261` dead-OSRM fallbacks).
+- **T21 (`IN_REVIEW`, not `DONE`):** Baseline run on `120` **synthetic** zero-PII reports in **deterministic fallback** mode (`sim/intake_eval_dataset.json`, `sim/intake_eval_report.md`; `56.7%` all-fields exact, `0/15` negation, `0/6` `glass_debris`). Live Gemini (`<=10`-sample) verification and team-authored Hinglish/Hindi validation remain pending.
 
 ### Deferred (only after `T13`)
 Voice intake (`T22`), photo hazard detection (`T24`), compact SMS fallback (`T19`), replay scrubber (`T25`), blood bank & multi-agency alerts (`T20`).
