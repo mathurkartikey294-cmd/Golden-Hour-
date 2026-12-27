@@ -96,3 +96,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
   - Updated `docs/TASKS.md` (`T01`, `T13` → `IN_PROGRESS`).
 - **Left:** Pushpit's `T01` approval; `T06` `--with-t04` report generation in Python 3.11/3.12 venv; human-pasted WHO / Indian Red Cross text in `data/first_aid.json`; local `.env` keys (`GEMINI_API_KEY`, `GEMINI_MODEL`, optional Telegram token); executing `docs/DEMO.md` 3× in a row without edits.
 - **Problems:** Local Python `3.15-32` lacks `ortools`/`fastapi`/`httpx`; full integration smoke test `test_integration_t13.py` is verified via GitHub Actions CI on Python 3.11.
+
+### 2026-12-27 — T20 (Pushpit — Phase 2)
+- **Changed:** Implemented rule-based zero-PII blood bank and fire/police alert engine (`should_alert_blood_bank`, `should_alert_fire`, `should_alert_police`, `MultiAgencyNotifier` restricted to env test chat IDs with dry-run fallback) and `build_incident_replay` timeline reconstructor in `backend/app/alerts/notifier.py`. Added `GET /events`, `GET /incidents/{id}/events`, and `POST /incidents/{id}/alerts/evaluate` in `backend/app/api/routes.py`, plus `backend/tests/test_alerts_replay.py`.
+- **Left:** Connect real test-chat IDs in local `.env` for live Telegram delivery tests; Kartikey to review and merge PR into `main` (Phase 2 branch).
+- **Problems:** None.

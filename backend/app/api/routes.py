@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
 
+from backend.app.alerts.notifier import MultiAgencyNotifier, build_incident_replay
 from backend.app.api.ws import LiveConnectionManager, build_live_event
 from backend.app.ai.intake import ButtonFallbackInput, extract_intake_from_text
 from backend.app.core.state import OptimizerFn, StateStore, default_optimize
@@ -822,6 +823,52 @@ async def inject_chaos(body: ChaosRequest, request: Request) -> dict[str, Any]:
         "hospital": hospital_payload,
         "victim": victim_payload,
     }
+
+
+@router.get("/events")
+def list_events(
+    request: Request,
+    incident_id: str | None = None,
+    event_type: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return ordered event log entries for replay and auditing (T20)."""
+    services = _get_services(request)
+    events = services.store.list_events(incident_id=incident_id)
+    if event_type is not None:
+        events = [e for e in events if e.type == event_type]
+    return [e.model_dump(mode="json") for e in events]
+
+
+@router.get("/incidents/{incident_id}/events")
+def get_incident_replay(incident_id: str, request: Request) -> dict[str, Any]:
+    """Return chronological replay timeline reconstructed from the event log (T20)."""
+    services = _get_services(request)
+    events = services.store.list_events(incident_id=incident_id)
+    if not events:
+        try:
+            services.store.get_incident(incident_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return build_incident_replay(events, incident_id)
+
+
+@router.post("/incidents/{incident_id}/alerts/evaluate")
+async def evaluate_incident_alerts(incident_id: str, request: Request) -> dict[str, Any]:
+    """Evaluate zero-PII blood bank and fire/police alert rules (dry-run without send_fn)."""
+    services = _get_services(request)
+    try:
+        incident = services.store.get_incident(incident_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    notifier = MultiAgencyNotifier(data_mode=services.store.config.data_mode)
+    alerts = [a.to_dict() for a in await notifier.notify(incident)]
+    await services.emit_event(
+        "AGENCY_ALERTS_EVALUATED",
+        incident_id=incident.id,
+        payload={"alerts": alerts},
+    )
+    return {"incident_id": incident.id, "alerts": alerts}
 
 
 @router.websocket("/live")
