@@ -10,7 +10,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 
 | ID | Owner | Depends | Task | Status |
 |---|---|---|---|---|
-| T01 | All | - | Freeze schemas and examples | IN_PROGRESS |
+| T01 | All | - | Freeze schemas and examples | IN_REVIEW |
 | T02 | Kartikey | T01 | Seed 8 hospitals, 4 ambulances (simulated, Delhi) | DONE |
 | T03 | Kartikey | T01 | START triage + unstable flag | DONE |
 | T04 | Kartikey | T02, T03 | CP-SAT optimizer | DONE |
@@ -28,7 +28,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 ### Phase 1 Task Details
 
 #### T01 — Freeze schemas and examples
-- **Owner:** All | **Depends:** - | **Status:** IN_PROGRESS
+- **Owner:** All | **Depends:** - | **Status:** IN_REVIEW
 - **Goal:** Review and freeze shared Pydantic v2 schemas and example JSON fixtures so all three members build against identical contracts.
 - **Files:** `contracts/schemas.py`, `contracts/examples/*.json`, `backend/tests/test_contracts.py`, `docs/CONTRACTS.md`
 - **Steps:** Review bootstrap schemas; resolve ADR-006 (`ACCEPT` vs `CT_DOWN`/`NO_NEURO` clear rule) and confirm `POST /incidents/{id}/split`; merge with all 3 approvals.

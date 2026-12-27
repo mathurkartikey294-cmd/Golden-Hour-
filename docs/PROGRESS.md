@@ -96,3 +96,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
   - Updated `docs/TASKS.md` (`T01`, `T13` → `IN_PROGRESS`).
 - **Left:** Pushpit's `T01` approval; `T06` `--with-t04` report generation in Python 3.11/3.12 venv; human-pasted WHO / Indian Red Cross text in `data/first_aid.json`; local `.env` keys (`GEMINI_API_KEY`, `GEMINI_MODEL`, optional Telegram token); executing `docs/DEMO.md` 3× in a row without edits.
 - **Problems:** Local Python `3.15-32` lacks `ortools`/`fastapi`/`httpx`; full integration smoke test `test_integration_t13.py` is verified via GitHub Actions CI on Python 3.11.
+
+### 2026-12-27 — T01 sign-off (Pushpit)
+- **Changed:** Recorded Pushpit's `APPROVED` sign-off in `docs/CONTRACTS.md` (all 3 members now signed off: Kartikey, Attishay delegated, Pushpit), moved `T01` to `IN_REVIEW` in `docs/TASKS.md`, and tightened `backend/tests/test_contracts.py` (strict `ValidationError`, extra forbidden `IntakeReport` keys, ADR-011 fields/heartbeat check, and `first_aid.json` placeholder/source guard). `contracts/schemas.py` and `contracts/examples/*.json` left frozen/untouched.
+- **Left:** Kartikey to review & merge PR into `main` and flip `T01` to `DONE` upon merge (note: post-freeze `GET /first-aid` and Phase 2 routes are in open PRs #12–#16).
+- **Problems:** None.
