@@ -14,10 +14,13 @@ from typing import Any
 import pytest
 
 from backend.app.ai.intake import (
+    DEFAULT_GEMINI_TIMEOUT_SEC,
     ButtonFallbackInput,
+    _create_default_genai_client,
     build_button_fallback_report,
     extract_intake_from_text,
     get_gemini_model,
+    get_gemini_timeout_sec,
     missing_critical_questions,
     validate_intake_json,
 )
@@ -346,3 +349,37 @@ def test_empty_input_returns_fallback_and_followup_questions() -> None:
     assert res.used_fallback is True
     assert res.error == "empty_input"
     assert len(missing_critical_questions(res.report)) == 4
+
+
+def test_default_genai_client_enforces_timeout_and_single_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GEMINI_TIMEOUT_SEC", raising=False)
+    assert get_gemini_timeout_sec() == DEFAULT_GEMINI_TIMEOUT_SEC
+
+    monkeypatch.setenv("GEMINI_TIMEOUT_SEC", "not-a-number")
+    assert get_gemini_timeout_sec() == DEFAULT_GEMINI_TIMEOUT_SEC
+
+    monkeypatch.setenv("GEMINI_TIMEOUT_SEC", "-5")
+    assert get_gemini_timeout_sec() == DEFAULT_GEMINI_TIMEOUT_SEC
+
+    monkeypatch.setenv("GEMINI_TIMEOUT_SEC", "9.5")
+    assert get_gemini_timeout_sec() == 9.5
+
+    captured: dict[str, Any] = {}
+
+    class _StubClient:
+        def __init__(self, *, api_key: str, http_options: dict[str, Any]) -> None:
+            captured["api_key"] = api_key
+            captured["http_options"] = http_options
+
+    import google.genai as real_genai
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-value")
+    monkeypatch.setattr(real_genai, "Client", _StubClient)
+    _create_default_genai_client()
+    assert captured["api_key"] == "test-key-value"
+    assert captured["http_options"] == {
+        "timeout": 9500,
+        "retry_options": {"attempts": 1},
+    }

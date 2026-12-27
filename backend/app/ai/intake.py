@@ -16,6 +16,7 @@ Hard rules enforced here:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from collections.abc import Mapping, Sequence
@@ -398,13 +399,43 @@ def _build_extraction_prompt(text: str, *, lat: float, lng: float, reported_at: 
     )
 
 
-def _create_default_genai_client() -> Any:
+DEFAULT_GEMINI_TIMEOUT_SEC: Final[float] = 12.0
+
+
+def get_gemini_timeout_sec(explicit_timeout_sec: float | None = None) -> float:
+    """Return bounded HTTP timeout in seconds for Gemini requests (never infinite)."""
+    if explicit_timeout_sec is not None:
+        if math.isfinite(explicit_timeout_sec) and explicit_timeout_sec > 0:
+            return float(explicit_timeout_sec)
+        return DEFAULT_GEMINI_TIMEOUT_SEC
+    raw = os.getenv("GEMINI_TIMEOUT_SEC", "").strip()
+    if not raw:
+        return DEFAULT_GEMINI_TIMEOUT_SEC
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return DEFAULT_GEMINI_TIMEOUT_SEC
+    if not math.isfinite(parsed) or parsed <= 0:
+        return DEFAULT_GEMINI_TIMEOUT_SEC
+    return parsed
+
+
+def _create_default_genai_client(timeout_sec: float | None = None) -> Any:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key or api_key == "your_gemini_api_key_here":
         raise RuntimeError("GEMINI_API_KEY is not configured in environment.")
     from google import genai  # Lazy import so tests and fallback mode need no SDK/network.
 
-    return genai.Client(api_key=api_key)
+    effective_timeout_sec = get_gemini_timeout_sec(timeout_sec)
+    timeout_ms = max(100, int(round(effective_timeout_sec * 1000)))
+    return genai.Client(
+        api_key=api_key,
+        http_options={
+            "timeout": timeout_ms,
+            # Fail fast into deterministic button fallback on 503/spikes during emergencies.
+            "retry_options": {"attempts": 1},
+        },
+    )
 
 
 def _call_gemini_structured(client: Any, *, model: str, prompt: str) -> str:
