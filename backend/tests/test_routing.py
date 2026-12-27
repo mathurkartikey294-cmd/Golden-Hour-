@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import re
+import threading
+import urllib.request
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,8 +17,11 @@ from backend.app.core.routing import (
     DEFAULT_AVG_SPEED_KMH,
     DEFAULT_MIN_ETA_MIN,
     DEFAULT_OSRM_BASE_URL,
+    DEFAULT_OSRM_CACHE_TTL_SEC,
+    DEFAULT_OSRM_TIMEOUT_SEC,
     EARTH_RADIUS_KM,
     HaversineRouter,
+    OsrmRouter,
     RouteEstimate,
     RoutingConfig,
     RoutingProvider,
@@ -342,3 +349,334 @@ def test_haversine_minutes_matches_state_py_constants_and_formula() -> None:
     for hospital in hospitals:
         dest = (hospital["lat"], hospital["lng"])
         assert haversine_minutes(*origin, *dest) == _state_py_haversine_minutes(*origin, *dest)
+
+
+# --- T16 OSRM integration & edge-case hardening tests ---
+
+
+def _osrm_ok_json(distance_m: float = 5236.5, duration_s: float = 512.4) -> dict[str, Any]:
+    return {
+        "code": "Ok",
+        "routes": [
+            {
+                "distance": distance_m,
+                "duration": duration_s,
+                "legs": [],
+                "weight_name": "routability",
+                "weight": duration_s,
+            }
+        ],
+        "waypoints": [],
+    }
+
+
+def test_haversine_mode_from_env_makes_zero_http_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail_urlopen(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("HTTP must not be called when ROUTING_PROVIDER=haversine")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_urlopen)
+    monkeypatch.setenv("ROUTING_PROVIDER", "haversine")
+    monkeypatch.setenv("OSRM_BASE_URL", "http://127.0.0.1:5000")
+
+    router = build_router(RoutingConfig.from_env())
+    assert isinstance(router, HaversineRouter)
+    est = router.estimate(MCI_104, SIM_H01)
+    assert est.provider == "haversine"
+    assert est.used_fallback is False
+    assert est.distance_km == pytest.approx(haversine_km(*MCI_104, *SIM_H01), abs=1e-12)
+
+
+def test_osrm_unreachable_closed_local_port_falls_back_cleanly() -> None:
+    router = build_router(
+        RoutingConfig(
+            provider="osrm",
+            osrm_base_url="http://127.0.0.1:1",
+            osrm_timeout_sec=0.3,
+        )
+    )
+    assert isinstance(router, OsrmRouter)
+    expected = HaversineRouter().estimate(
+        MCI_104,
+        SIM_H01,
+        origin_id="MCI-104",
+        dest_id="SIM-H01",
+        road_jam_extra_min={"SIM-H01": 3.0},
+    )
+    est = router.estimate(
+        MCI_104,
+        SIM_H01,
+        origin_id="MCI-104",
+        dest_id="SIM-H01",
+        road_jam_extra_min={"SIM-H01": 3.0},
+    )
+    assert est.provider == "haversine"
+    assert est.used_fallback is True
+    assert est.distance_km == pytest.approx(expected.distance_km, abs=1e-12)
+    assert est.duration_min == expected.duration_min
+    assert est.jam_extra_min == 3.0
+    assert router.cache_size == 0
+
+
+def test_osrm_mocked_response_converts_units_and_uses_lng_lat_order() -> None:
+    seen_urls: list[str] = []
+
+    def fake_fetch(url: str, timeout: float) -> str:
+        seen_urls.append(url)
+        return json.dumps(_osrm_ok_json(5236.5, 512.4))
+
+    router = OsrmRouter(base_url="http://osrm.local:5000/", fetcher=fake_fetch)
+    est = router.estimate(MCI_104, SIM_H01)
+
+    assert seen_urls == [
+        "http://osrm.local:5000/route/v1/driving/77.1525,28.7495;77.1294,28.7362?overview=false"
+    ]
+    assert est.distance_km == pytest.approx(5.2365, abs=1e-12)
+    assert est.duration_min == round(512.4 / 60.0, 2)
+    assert est.jam_extra_min == 0.0
+    assert est.provider == "osrm"
+    assert est.used_fallback is False
+
+
+def test_osrm_cache_hit_reuses_single_fetch_across_jam_override_changes() -> None:
+    calls = 0
+
+    def fake_fetch(url: str, timeout: float) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return _osrm_ok_json(4200.0, 600.0)  # 4.2 km, 10.0 min
+
+    router = OsrmRouter(
+        fetcher=fake_fetch,
+        road_jam_extra_min={"SIM-H01": 5.0},
+    )
+    e_default = router.estimate(MCI_104, SIM_H01, origin_id="MCI-104", dest_id="SIM-H01")
+    e_override = router.estimate(
+        MCI_104,
+        SIM_H01,
+        origin_id="MCI-104",
+        dest_id="SIM-H01",
+        road_jam_extra_min={"SIM-H01": 2.5},
+    )
+    e_cleared = router.estimate(
+        MCI_104,
+        SIM_H01,
+        origin_id="MCI-104",
+        dest_id="SIM-H01",
+        road_jam_extra_min={"SIM-H01": 0.0},
+    )
+
+    assert calls == 1
+    assert router.cache_size == 1
+    assert router.cache_hits == 2
+    assert router.cache_misses == 1
+    assert (e_default.duration_min, e_default.jam_extra_min) == (15.0, 5.0)
+    assert (e_override.duration_min, e_override.jam_extra_min) == (12.5, 2.5)
+    assert (e_cleared.duration_min, e_cleared.jam_extra_min) == (10.0, 0.0)
+
+
+def test_jam_precedence_and_validation_match_between_haversine_and_osrm() -> None:
+    should_fail = False
+
+    def fake_fetch(url: str, timeout: float) -> dict[str, Any]:
+        if should_fail:
+            raise TimeoutError("down")
+        return _osrm_ok_json(3000.0, 360.0)  # 6.0 min
+
+    haversine = HaversineRouter()
+    osrm = OsrmRouter(fetcher=fake_fetch)
+
+    layers = [
+        (
+            {
+                ("MCI-104", "SIM-H01"): 9.0,
+                "MCI-104->SIM-H01": 7.0,
+                "SIM-H01": 4.0,
+                "MCI-104": 2.0,
+            },
+            9.0,
+        ),
+        (
+            {"MCI-104->SIM-H01": 7.0, "SIM-H01": 4.0, "MCI-104": 2.0},
+            7.0,
+        ),
+        (
+            {"SIM-H01": 4.0, "MCI-104": 2.0},
+            4.0,
+        ),
+        (
+            {"MCI-104": 2.0},
+            2.0,
+        ),
+    ]
+
+    for jams, expected_extra in layers:
+        h_est = haversine.estimate(
+            MCI_104,
+            SIM_H01,
+            origin_id="MCI-104",
+            dest_id="SIM-H01",
+            route_key="MCI-104->SIM-H01",
+            road_jam_extra_min=jams,
+        )
+        should_fail = False
+        osrm.clear_cache()
+        o_hit = osrm.estimate(
+            MCI_104,
+            SIM_H01,
+            origin_id="MCI-104",
+            dest_id="SIM-H01",
+            route_key="MCI-104->SIM-H01",
+            road_jam_extra_min=jams,
+        )
+        should_fail = True
+        osrm.clear_cache()
+        o_fb = osrm.estimate(
+            MCI_104,
+            SIM_H01,
+            origin_id="MCI-104",
+            dest_id="SIM-H01",
+            route_key="MCI-104->SIM-H01",
+            road_jam_extra_min=jams,
+        )
+        assert h_est.jam_extra_min == expected_extra
+        assert o_hit.jam_extra_min == expected_extra and o_hit.used_fallback is False
+        assert o_fb.jam_extra_min == expected_extra and o_fb.used_fallback is True
+        assert o_fb.duration_min == h_est.duration_min
+
+    for bad_jams in ({"SIM-H01": -0.5}, {"SIM-H01": float("nan")}):
+        with pytest.raises(ValueError):
+            haversine.estimate(MCI_104, SIM_H01, dest_id="SIM-H01", road_jam_extra_min=bad_jams)
+        with pytest.raises(ValueError):
+            osrm.estimate(MCI_104, SIM_H01, dest_id="SIM-H01", road_jam_extra_min=bad_jams)
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://osrm.local:5000?",
+        "http://osrm.local:5000#",
+        "http://:5000",
+        "http://user@",
+        "http://localhost:abc",
+        "http://localhost:99999",
+    ],
+)
+def test_osrm_base_url_hardening_rejects_malformed_urls(bad_url: str) -> None:
+    with pytest.raises(ValueError):
+        RoutingConfig(provider="osrm", osrm_base_url=bad_url)
+    with pytest.raises(ValueError):
+        OsrmRouter(base_url=bad_url)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        http.client.IncompleteRead(b'{"code":"Ok"', 50),
+        http.client.BadStatusLine("GARBAGE"),
+        {"code": "NoRoute", "routes": []},
+        {"code": "Ok", "routes": []},
+        b"not-json",
+        {"code": "Ok", "routes": [{"distance": -1.0, "duration": 60.0}]},
+        {"code": "Ok", "routes": [{"distance": 1000.0, "duration": float("nan")}]},
+        {"code": "Ok", "routes": [{"distance": float("inf"), "duration": 60.0}]},
+        {"code": "Ok", "routes": [{"distance": True, "duration": 60.0}]},
+    ],
+)
+def test_osrm_http_exceptions_and_bad_payloads_never_cache(failure: Any) -> None:
+    def fake_fetch(url: str, timeout: float) -> Any:
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    router = OsrmRouter(fetcher=fake_fetch)
+    est = router.estimate(MCI_104, SIM_H01)
+    assert est.provider == "haversine"
+    assert est.used_fallback is True
+    assert router.cache_size == 0
+
+
+def test_osrm_cache_expires_on_backward_clock_jump() -> None:
+    now = 100.0
+    calls = 0
+
+    def clock() -> float:
+        return now
+
+    def fake_fetch(url: str, timeout: float) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return _osrm_ok_json(3000.0, 300.0)
+
+    router = OsrmRouter(cache_ttl_sec=60.0, fetcher=fake_fetch, clock=clock)
+    router.estimate(MCI_104, SIM_H01)
+    assert calls == 1
+
+    # Simulate non-monotonic clock jumping backward.
+    now = 90.0
+    router.estimate(MCI_104, SIM_H01)
+    assert calls == 2
+    assert router.cache_hits == 0
+    assert router.cache_misses == 2
+
+
+def test_osrm_env_blank_url_defaults_and_numeric_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ROUTING_PROVIDER", "osrm")
+    monkeypatch.setenv("OSRM_BASE_URL", "   ")
+    monkeypatch.delenv("OSRM_TIMEOUT_SEC", raising=False)
+    monkeypatch.delenv("OSRM_CACHE_TTL_SEC", raising=False)
+
+    cfg = RoutingConfig.from_env()
+    assert cfg.osrm_base_url == DEFAULT_OSRM_BASE_URL
+    assert cfg.osrm_timeout_sec == DEFAULT_OSRM_TIMEOUT_SEC
+    assert cfg.osrm_cache_ttl_sec == DEFAULT_OSRM_CACHE_TTL_SEC
+
+    for bad_timeout in (0.0, -1.0, float("nan"), True):
+        with pytest.raises(ValueError):
+            RoutingConfig(provider="osrm", osrm_timeout_sec=bad_timeout)
+    for bad_ttl in (-1.0, float("nan"), False):
+        with pytest.raises(ValueError):
+            RoutingConfig(provider="osrm", osrm_cache_ttl_sec=bad_ttl)
+    for bad_max in (-1, True, 2.5):
+        with pytest.raises(ValueError):
+            OsrmRouter(cache_max_entries=bad_max)  # type: ignore[arg-type]
+
+
+def test_osrm_cache_thread_safety_under_concurrent_access() -> None:
+    lock = threading.Lock()
+    calls = 0
+
+    def fake_fetch(url: str, timeout: float) -> dict[str, Any]:
+        nonlocal calls
+        with lock:
+            calls += 1
+        return _osrm_ok_json(3500.0, 420.0)
+
+    router = OsrmRouter(cache_max_entries=2, fetcher=fake_fetch)
+    routes = [(MCI_104, SIM_H01), (MCI_104, SIM_H05), (SIM_H01, SIM_H05)]
+    errors: list[BaseException] = []
+
+    def worker(idx: int) -> None:
+        try:
+            origin, dest = routes[idx % len(routes)]
+            for step in range(25):
+                est = router.estimate(
+                    origin,
+                    dest,
+                    dest_id=f"D-{step % 2}",
+                    road_jam_extra_min={f"D-{step % 2}": float(step % 3)},
+                )
+                assert est.provider == "osrm"
+                assert est.used_fallback is False
+                assert est.duration_min == pytest.approx(7.0 + (step % 3), abs=1e-9)
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert router.cache_size <= 2
+    assert calls >= len(routes)

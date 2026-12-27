@@ -25,6 +25,7 @@ Environment variables read by ``RoutingConfig.from_env()``:
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -112,9 +113,11 @@ def _validate_osrm_base_url(base_url: str) -> str:
     if not cleaned or any(ch.isspace() for ch in cleaned):
         raise ValueError(f"osrm base_url must be a non-empty http(s) URL, got {base_url!r}")
     parsed = urlsplit(cleaned)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError(f"osrm base_url must use http:// or https:// with a host, got {base_url!r}")
-    if parsed.query or parsed.fragment:
+    # Accessing parsed.port validates numeric/in-range port syntax cleanly.
+    _ = parsed.port
+    if parsed.query or parsed.fragment or "?" in cleaned or "#" in cleaned:
         raise ValueError(f"osrm base_url must not include query or fragment, got {base_url!r}")
     return cleaned
 
@@ -678,7 +681,8 @@ class OsrmRouter:
             entry = self._cache.get(key)
             if entry is not None:
                 distance_km, base_duration_min, cached_at = entry
-                if self._clock() - cached_at < self.cache_ttl_sec:
+                age = self._clock() - cached_at
+                if 0.0 <= age < self.cache_ttl_sec:
                     self._cache.move_to_end(key)
                     self._cache_hits += 1
                     return distance_km, base_duration_min
@@ -783,6 +787,7 @@ class OsrmRouter:
                 distance_km, base_duration_min = _parse_osrm_response(payload)
             except (
                 TimeoutError,
+                http.client.HTTPException,
                 urllib.error.HTTPError,
                 urllib.error.URLError,
                 OSError,
