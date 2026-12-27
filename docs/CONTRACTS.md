@@ -10,7 +10,7 @@ Any modification to `contracts/` requires approval from **Kartikey, Pushpit, and
 |---|---|---|---|
 | **Kartikey** | **APPROVED** | 2026-12-27 | Core schemas + ADR-006b + ADR-007 + ADR-011 verified |
 | **Attishay** | **APPROVED (delegated by Kartikey)** | 2026-12-27 | `IntakeReport` (`T08`) + frontend TS types synced |
-| **Pushpit** | **PENDING** | — | Review ADR-011 additions (`ERLoad`, `NeuroMode`, `direction`, `route_locked`, `heartbeat`, `audit`) + `POST /intake/text` |
+| **Pushpit** | **APPROVED** | 2026-12-27 | Verified schemas, examples, ADR-006b, ADR-007, ADR-011, `POST /intake/text`, `/heartbeat`, `/audit/overrides`, `/split`, and `/chaos`; frozen pending Kartikey merge |
 
 ---
 
