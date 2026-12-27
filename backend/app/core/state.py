@@ -1227,6 +1227,42 @@ class StateStore:
             raise KeyError(f"Incident '{incident_id}' not found.")
         return Incident.model_validate_json(row["payload_json"])
 
+    def add_confirmed_hazards(
+        self,
+        incident_id: str,
+        hazards: list[str],
+        *,
+        actor_id: str = "dispatcher",
+    ) -> Incident:
+        """Merge dispatcher-confirmed non-diagnostic hazards into an incident and audit."""
+        with self._lock:
+            inc = self.get_incident(incident_id)
+            merged = list(inc.hazards)
+            seen = {h.strip().lower() for h in merged if h.strip()}
+            added: list[str] = []
+            for raw in hazards:
+                norm = raw.strip().lower()
+                if norm and norm not in seen:
+                    seen.add(norm)
+                    merged.append(norm)
+                    added.append(norm)
+            updated = inc.model_copy(update={"hazards": merged})
+            now_iso = utc_now().isoformat()
+            self._conn.execute(
+                "UPDATE incidents SET payload_json = ?, updated_at = ? WHERE id = ?",
+                (updated.model_dump_json(), now_iso, incident_id),
+            )
+            self._conn.commit()
+            self.record_override_audit(
+                hospital_id="SYSTEM",
+                action="HAZARDS_CONFIRMED",
+                incident_id=incident_id,
+                actor_id=actor_id,
+                note=f"added={','.join(added) or 'none'}",
+                payload={"confirmed_hazards": list(hazards), "added": added},
+            )
+            return updated
+
     def get_victim(self, victim_id: str) -> tuple[Victim, str]:
         """Return `(victim, incident_id)` or raise `KeyError`."""
         with self._lock:

@@ -30,28 +30,33 @@ const FLOW_STEPS = [
 export default function HomePage() {
   return (
     <section className="stack">
-      <div>
+      <div className="hero-panel">
         <h1 className="page-title">Golden Hour</h1>
         <p className="page-sub">
           Dispatcher decision-support prototype assigning road-crash victims to capable,
-          ready hospitals — all ambulance and live capacity data is SIMULATED.
+          ready hospitals — not just the nearest one. All ambulance and live capacity
+          data is SIMULATED.
         </p>
+        <div className="row">
+          <Link href="/caller" className="btn btn-red">
+            Report Crash (Caller)
+          </Link>
+          <Link href="/command" className="btn btn-primary">
+            Open Command Map
+          </Link>
+        </div>
       </div>
 
       <div className="grid-2">
         {FLOW_STEPS.map((view) => (
-          <Link
-            key={view.href}
-            href={view.href}
-            className="card"
-            style={{ color: "inherit", textDecoration: "none", display: "block" }}
-          >
-            <div className="row-between">
-              <strong style={{ fontSize: "16px" }}>
-                {view.step}. {view.title}
-              </strong>
+          <Link key={view.href} href={view.href} className="card flow-card">
+            <div className="row">
+              <span className="flow-step-num" aria-hidden="true">
+                {view.step}
+              </span>
+              <strong style={{ fontSize: "17px" }}>{view.title}</strong>
             </div>
-            <p className="muted" style={{ marginBottom: 0 }}>
+            <p className="muted" style={{ margin: 0 }}>
               {view.desc}
             </p>
           </Link>

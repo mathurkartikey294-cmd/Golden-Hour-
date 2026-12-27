@@ -187,3 +187,87 @@ export interface LiveEvent {
   data_mode: string;
   payload: Record<string, unknown>;
 }
+
+export interface ReplayStep {
+  step: number;
+  offset_sec: number;
+  type: string;
+  timestamp: string;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface IncidentReplayResponse {
+  incident_id: string;
+  event_count: number;
+  steps: ReplayStep[];
+  replayed_state: {
+    victim_count: number | null;
+    report_count: number;
+    count_conflict: boolean;
+    hospital_statuses: Record<string, string>;
+    victim_priorities: Record<string, string>;
+    chaos_events: string[];
+    last_plan_reason: string | null;
+  };
+}
+
+export interface SolverMetrics {
+  solver: string;
+  scenario_count: number;
+  mean_planned_objective: number;
+  mean_planned_unweighted_avg_min: number;
+  mean_planned_worst_victim_min: number;
+  runtime_mean_ms: number;
+  total_divert_violations: number;
+  total_als_preferred_missed: number;
+  total_call_hospital: number;
+}
+
+export interface StressModeMetrics {
+  mode: string;
+  sequential: boolean;
+  time_limit_sec: number;
+  router: string;
+  wall_total_ms: number;
+  total_victims: number;
+  assigned_count: number;
+  unassigned: number;
+  divert_violations?: number;
+  als_preferred_missed?: number;
+  mean_victim_total_min?: number;
+  worst_victim_total_min?: number;
+  solver_statuses?: Record<string, number>;
+  [key: string]: unknown;
+}
+
+export interface BenchmarksSummaryResponse {
+  data_mode: string;
+  t06: {
+    metadata: Record<string, unknown>;
+    all_scenarios: Record<string, SolverMetrics>;
+  } | null;
+  t17: {
+    metadata: Record<string, unknown>;
+    modes: StressModeMetrics[];
+    findings: string[];
+  } | null;
+}
+
+export interface PhotoHazardDetection {
+  hazard: "fire" | "smoke" | "rollover" | "trapped";
+  confidence: number;
+  note: string;
+}
+
+export interface HazardAnalyzeResponse {
+  hazards: PhotoHazardDetection[];
+  allowed_hazards: string[];
+  provider: string | null;
+  used_fallback: boolean;
+  media_deleted: boolean;
+  non_diagnostic: boolean;
+  requires_dispatcher_confirmation: boolean;
+  error: string | null;
+  warnings: string[];
+}

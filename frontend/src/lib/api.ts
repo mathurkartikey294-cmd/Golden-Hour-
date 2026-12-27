@@ -7,11 +7,14 @@ import type {
   Ambulance,
   AmbulanceStatusRequest,
   Assignment,
+  BenchmarksSummaryResponse,
+  HazardAnalyzeResponse,
   Hospital,
   HospitalHeartbeatRequest,
   HospitalRespondRequest,
   Incident,
   IncidentBundle,
+  IncidentReplayResponse,
   IntakeReport,
   OverrideAuditResponse,
   TriageUpdateRequest,
@@ -137,4 +140,57 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  submitIntakeVoice: (body: {
+    audio_base64?: string | null;
+    mime_type?: string;
+    fallback_text?: string;
+    lat: number;
+    lng: number;
+    direction?: string | null;
+    victim_count?: number | null;
+    injury_tags?: string[];
+    hazards?: string[];
+    can_walk?: boolean | null;
+    unresponsive?: boolean | null;
+    abnormal_breathing?: boolean | null;
+    heavy_bleeding?: boolean | null;
+    airway_compromised?: boolean | null;
+    uncontrolled_bleeding?: boolean | null;
+  }) =>
+    apiFetch<
+      IncidentBundle & {
+        merged: boolean;
+        transcript: string;
+        transcription_provider: string | null;
+        used_voice_fallback: boolean;
+        media_deleted: boolean;
+        voice_error: string | null;
+        warnings: string[];
+        used_fallback: boolean;
+        model_used: string | null;
+        follow_up_questions: string[];
+      }
+    >("/intake/voice", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  analyzePhotoHazards: (imageBase64: string) =>
+    apiFetch<HazardAnalyzeResponse>("/hazards/analyze", {
+      method: "POST",
+      body: JSON.stringify({ image_base64: imageBase64 }),
+    }),
+  confirmIncidentHazards: (incidentId: string, hazards: string[]) =>
+    apiFetch<{ incident: Incident }>(
+      `/incidents/${encodeURIComponent(incidentId)}/hazards/confirm`,
+      {
+        method: "POST",
+        body: JSON.stringify({ hazards }),
+      },
+    ),
+  getIncidentReplay: (incidentId: string) =>
+    apiFetch<IncidentReplayResponse>(
+      `/incidents/${encodeURIComponent(incidentId)}/events`,
+    ),
+  getBenchmarksSummary: () =>
+    apiFetch<BenchmarksSummaryResponse>("/benchmarks/summary"),
 };

@@ -81,9 +81,40 @@ export default function CallerPage() {
   const [uncontrolledBleeding, setUncontrolledBleeding] = useState<TriBool>(null);
 
   const [gpsMsg, setGpsMsg] = useState<string | null>(null);
+  const [audioBase64, setAudioBase64] = useState<string | null>(null);
+  const [audioMimeType, setAudioMimeType] = useState<string>("");
+  const [audioLabel, setAudioLabel] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [incidentId, setIncidentId] = useState<string | null>(null);
+
+  const handleAudioPick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setAudioBase64(null);
+      setAudioMimeType("");
+      setAudioLabel(null);
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setErrorMsg("Voice clip is larger than 10 MB — use text or buttons instead.");
+      e.target.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setAudioBase64(reader.result);
+        setAudioMimeType(file.type || "audio/wav");
+        setAudioLabel(file.name);
+        setErrorMsg(null);
+      }
+    };
+    reader.onerror = () => {
+      setErrorMsg("Could not read voice file — you can still submit with text/buttons.");
+    };
+    reader.readAsDataURL(file);
+  };
 
   const toggleItem = (
     list: string[],
@@ -138,22 +169,46 @@ export default function CallerPage() {
 
     try {
       // Untouched victimCount stays null so text count is used; explicit user value overrides.
-      const res = await api.submitIntakeText({
-        text: text.trim(),
-        lat: parsedLat,
-        lng: parsedLng,
-        direction: direction || null,
-        victim_count: victimCount,
-        injury_tags: injuryTags,
-        hazards,
-        can_walk: canWalk,
-        unresponsive,
-        abnormal_breathing: abnormalBreathing,
-        heavy_bleeding: heavyBleeding,
-        airway_compromised: airwayCompromised,
-        uncontrolled_bleeding: uncontrolledBleeding,
-      });
-      setIncidentId(res.incident.id);
+      if (audioBase64) {
+        const res = await api.submitIntakeVoice({
+          audio_base64: audioBase64,
+          mime_type: audioMimeType || "audio/wav",
+          fallback_text: text.trim(),
+          lat: parsedLat,
+          lng: parsedLng,
+          direction: direction || null,
+          victim_count: victimCount,
+          injury_tags: injuryTags,
+          hazards,
+          can_walk: canWalk,
+          unresponsive,
+          abnormal_breathing: abnormalBreathing,
+          heavy_bleeding: heavyBleeding,
+          airway_compromised: airwayCompromised,
+          uncontrolled_bleeding: uncontrolledBleeding,
+        });
+        setIncidentId(res.incident.id);
+        setAudioBase64(null);
+        setAudioMimeType("");
+        setAudioLabel(null);
+      } else {
+        const res = await api.submitIntakeText({
+          text: text.trim(),
+          lat: parsedLat,
+          lng: parsedLng,
+          direction: direction || null,
+          victim_count: victimCount,
+          injury_tags: injuryTags,
+          hazards,
+          can_walk: canWalk,
+          unresponsive,
+          abnormal_breathing: abnormalBreathing,
+          heavy_bleeding: heavyBleeding,
+          airway_compromised: airwayCompromised,
+          uncontrolled_bleeding: uncontrolledBleeding,
+        });
+        setIncidentId(res.incident.id);
+      }
     } catch {
       setErrorMsg("Could not send your report right now. Please call 112 immediately.");
     } finally {
@@ -189,6 +244,40 @@ export default function CallerPage() {
               onChange={(e) => setText(e.target.value)}
             />
           </div>
+
+          <details>
+            <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: "13px" }}>
+              Optional: Attach a short voice note (Hindi / Hinglish / English)
+            </summary>
+            <div className="stack" style={{ marginTop: "8px", gap: "6px" }}>
+              <input
+                type="file"
+                accept="audio/*"
+                aria-label="Upload optional voice note"
+                onChange={handleAudioPick}
+              />
+              <div className="muted">
+                Audio is discarded immediately after use. If speech is noisy or unclear,
+                your text and buttons are used safely.
+              </div>
+              {audioLabel && (
+                <div className="row">
+                  <span className="badge badge-blue">Attached: {audioLabel}</span>
+                  <button
+                    type="button"
+                    className="btn btn-chip"
+                    onClick={() => {
+                      setAudioBase64(null);
+                      setAudioMimeType("");
+                      setAudioLabel(null);
+                    }}
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
+          </details>
 
           <div className="grid-2">
             <div>

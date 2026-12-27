@@ -106,10 +106,14 @@ _NUMBER_WORDS: Final[dict[str, int]] = {
 
 _COUNT_NOUN_PATTERN = (
     r"(?:log|logo|logon|bande|banda|people|person|persons|victims?|injured|ghayal|"
-    r"aadmi|bacche|passengers?|sawari|लोग|लोगों|व्यक्ति|घायल|ज़ख़्मी|जख्मी|आदमी|बच्चे|यात्री|सवार)"
+    r"aadmi|bacche|passengers?|riders?|sawari|लोग|लोगों|व्यक्ति|घायल|ज़ख़्मी|जख्मी|आदमी|बच्चे|यात्री|सवार)"
 )
 _COUNT_CONTEXT_RE = re.compile(
-    r"(?<!\d)(\d{1,2})\s*(?:-\s*(\d{1,2})\s*)?" + _COUNT_NOUN_PATTERN,
+    r"(?<!\d)(\d{1,2})\s*(?:(?:-|ya|or|या)\s*(\d{1,2})\s*)?" + _COUNT_NOUN_PATTERN,
+    re.IGNORECASE,
+)
+_REVISED_COUNT_RE = re.compile(
+    r"(?:^|[\s,.;:!?()\-])(?:ab|now(?:\s+estimates?|\s+about|\s+around)?|अब)\s+(\d{1,2})(?=$|[\s,.;:!?()\-])",
     re.IGNORECASE,
 )
 _WORD_COUNT_RE = re.compile(
@@ -120,76 +124,169 @@ _WORD_COUNT_RE = re.compile(
     + r"(?=$|[\s,.;:!?()\-])",
     re.IGNORECASE,
 )
+_UNCONSCIOUS_COUNT_RE = re.compile(
+    r"(?:^|[\s,.;:!?()\-])("
+    + "|".join(re.escape(k) for k in sorted(_NUMBER_WORDS.keys(), key=len, reverse=True))
+    + r"|\d{1,2})\s+(?:(?:log|people|persons|victims?|ghayal|लोग|व्यक्ति|घायल)\s+)?"
+    r"(?:behosh|unconscious|बेहोश)(?=$|[\s,.;:!?()\-])",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:[,;।\.\n]+|\s+(?:and|but|aur|lekin|par|magar|और|पर|लेकिन|मगर)\s+)",
+    re.IGNORECASE,
+)
+_LEADING_NEG_RE = re.compile(
+    r"(?:^|\s)(?:no|not|without|nobody|none|never|no\s+one|na)(?:\s+|$)",
+    re.IGNORECASE,
+)
+_TRAILING_NEG_RE = re.compile(
+    r"(?:^|\s)(?:nahi|nahin|na|नहीं|नही)(?=$|\s|[!?.,])",
+    re.IGNORECASE,
+)
+_GLASS_BREAK_RE = re.compile(
+    r"(?:toot\w*\s+kaan\w*|broken\s+(?:windshield|glass)|shattered\s+(?:windshield|glass)|"
+    r"टूटा?\s+का[ंँ]च|का[ंँ]च\s+(?:के\s+टुकड़े|टूटा?|बिखरा?|फैला?))",
+    re.IGNORECASE,
+)
 _JSON_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
-_INJURY_KEYWORD_RULES: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
-    ("head_injury", ("head", "sar", "sir", "skull", "matha", "dimag", "सिर", "सर", "माथा")),
+
+# Tuple entries use token-safe regex patterns so Hindi matras and English words
+# never trigger substring false positives (e.g. "sirf"/"सर्कल"/"head-on"/"Phase 2").
+_BOUND_L = r"(?:^|[\s,.;:!?()\"'\-/])"
+_BOUND_R = r"(?=$|[\s,.;:!?()\"'\-/])"
+
+_INJURY_PATTERNS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
+    (
+        "head_injury",
+        (
+            _BOUND_L + r"head(?!-on)(?:\s+injur\w*)?" + _BOUND_R,
+            _BOUND_L + r"(?:sar|sir|skull|matha|dimag)" + _BOUND_R,
+            _BOUND_L + r"(?:सिर|सर|माथा|माथे)" + _BOUND_R,
+        ),
+    ),
     (
         "severe_bleeding",
         (
-            "heavy bleed",
-            "bahut khoon",
-            "zyada khoon",
-            "jyada khoon",
-            "khoon beh",
-            "khoon nikal",
-            "bleeding heavily",
-            "blood everywhere",
-            "gushing",
-            "तेज खून",
-            "बहुत खून",
-            "ज्यादा खून",
-            "ज़्यादा खून",
-            "खून बह",
-            "खून निकल",
-            "रक्तस्राव",
+            r"heavy\s+bleed\w*",
+            r"bleeding\s+heavily",
+            r"blood\s+everywhere",
+            r"gushing",
+            r"uncontrolled\s+bleed\w*",
+            r"(?:bahut|zyada|jyada|tez)\s+khoon",
+            r"khoon\s+(?:beh|nikal|ruk\s+nahi)",
+            r"(?:तेज|तेज़|बहुत|ज्यादा|ज़्यादा)\s+खून",
+            r"खून\s+(?:बह|निकल|रुक\s+नहीं)",
+            r"रक्तस्राव",
         ),
     ),
     (
         "suspected_spine_injury",
-        ("spine", "neck", "gardan", "peeth", "reedh", "back injury", "hil nahi pa", "गर्दन", "पीठ", "रीढ़", "हिल नहीं पा"),
+        (
+            _BOUND_L + r"(?:spine|spinal|neck|gardan|peeth|reedh)" + _BOUND_R,
+            r"back\s+injury",
+            r"hil\s+nahi\s+pa",
+            _BOUND_L + r"(?:गर्दन|पीठ|रीढ़)" + _BOUND_R,
+            r"हिल\s+नहीं\s+पा",
+        ),
     ),
     (
         "limb_fracture",
-        ("fracture", "haddi", "toot", "tuti", "broken leg", "broken arm", "pair toot", "haath toot", "twisted leg", "फ्रैक्चर", "हड्डी", "टूट", "टूटा", "टूटी"),
+        (
+            _BOUND_L + r"(?:fractures?|fractured|haddi|फ्रैक्चर|हड्डी)" + _BOUND_R,
+            r"(?:broken|twisted)\s+(?:leg|arm|bone|limb|hand|foot)",
+            r"(?:pair|haath|hath|tang|bone|haddi)\s+(?:toot\w*|tut\w*)",
+            r"toot\w*\s+(?:gaya|gayi|gaye|pair|haath|haddi)",
+            r"(?:पैर|हाथ|हड्डी)\s+(?:टूट|टूटा|टूटी|टूटे)",
+            r"(?:हड्डी\s+)?टूटी?\s+(?:हुई|गई|गया)",
+        ),
     ),
-    ("burn", ("burn", "jal ", "jal gaya", "jale ", "jalti", "acid", "scald", "जल गया", "जल गई", "जले", "झुलस")),
-    ("minor_cut", ("minor cut", "chhota cut", "halki chot", "chhoti chot", "scratch", "kharonch", "bruise", "mamuli", "हल्की चोट", "छोटी चोट", "खरोंच", "मामूली")),
+    (
+        "burn",
+        (
+            _BOUND_L + r"(?:burns?|burned|burnt|acid|scald\w*)" + _BOUND_R,
+            r"jal\s+(?:gaya|gayi|gaye|jala|jali)",
+            r"(?:जल\s+गया|जल\s+गई|जले|झुलस\w*)",
+        ),
+    ),
+    (
+        "minor_cut",
+        (
+            r"minor\s+cuts?",
+            r"chhot[aei]\s+cut",
+            r"halki\s+chot",
+            r"chhoti\s+chot",
+            _BOUND_L + r"(?:scratch\w*|kharonch|bruises?|mamuli)" + _BOUND_R,
+            r"(?:हल्की|छोटी|मामूली)\s+(?:चोट|खरोंच)",
+            _BOUND_L + r"खरोंच" + _BOUND_R,
+        ),
+    ),
 )
-_HAZARD_KEYWORD_RULES: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
+
+_DEV_WORD = r"[^\s,.;:!?()\"'\-/]*"
+
+_HAZARD_PATTERNS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     (
         "vehicle_collision",
         (
-            "collision",
-            "takra",
-            "takkar",
-            "crash",
-            "accident",
-            "bheed gaya",
-            "bhid gaya",
-            "hit",
-            "tempo",
-            "truck",
-            "bus",
-            "car",
-            "bike",
-            "टक्कर",
-            "टकरा",
-            "दुर्घटना",
-            "एक्सीडेंट",
-            "टेम्पो",
-            "ट्रक",
-            "बस",
-            "कार",
-            "बाइक",
-            "ऑटो",
+            _BOUND_L + r"(?:collision|collided|takra\w*|takkar|crash\w*|accident|hit)" + _BOUND_R,
+            r"bh(?:i|ee)d\s+gay[aei]",
+            _BOUND_L + r"(?:टक्कर|टकरा" + _DEV_WORD + r"|दुर्घटना|एक्सीडेंट)" + _BOUND_R,
         ),
     ),
-    ("fire", ("fire", "aag", "flame", "jal rahi", "jal raha", "blast", "explode", "आग", "जल रही", "जल रहा", "विस्फोट")),
-    ("smoke", ("smoke", "dhuan", "dhuwa", "dhua", "धुआं", "धुआँ", "धुवां")),
-    ("fuel_leak", ("fuel", "petrol", "diesel", "cng leak", "gas leak", "oil leak", "पेट्रोल", "डीजल", "गैस लीक", "तेल लीक")),
-    ("trapped", ("trapped", "fasa", "phase", "phasa", "fasi", "stuck inside", "dab gaya", "dabe", "फंस", "फँस", "फंसा", "फंसी", "दब गया", "दबे")),
-    ("rollover", ("rollover", "palat", "palti", "ulati", "overturned", "पलट", "पलटी", "उलट", "उलटी")),
-    ("traffic_congestion", ("traffic", "jam", "rasta band", "blocked", "ट्रैफिक", "जाम", "रास्ता बंद")),
+    (
+        "fire",
+        (
+            _BOUND_L + r"(?:fire|flames?|blast|explode\w*|aag|आग|विस्फोट)" + _BOUND_R,
+            r"jal\s+(?:rahi|raha)",
+            r"जल\s+(?:रही|रहा)",
+        ),
+    ),
+    (
+        "smoke",
+        (_BOUND_L + r"(?:smoke|dhuan|dhuwa|dhua|धुआं|धुआँ|धुवां)" + _BOUND_R,),
+    ),
+    (
+        "fuel_leak",
+        (
+            r"(?:fuel|petrol|diesel|cng|gas|oil)\s+leak\w*",
+            r"(?:पेट्रोल|डीजल|गैस|तेल)\s+लीक",
+        ),
+    ),
+    (
+        "trapped",
+        (
+            _BOUND_L + r"(?:trapped|fasa|fasi|fase|phasa|phasi)" + _BOUND_R,
+            r"phase\s+(?:hue|hain|hua|hui)",
+            r"stuck\s+inside",
+            r"dab\s+gaya",
+            _BOUND_L + r"dabe" + _BOUND_R,
+            r"(?:फंस" + _DEV_WORD + r"|फँस" + _DEV_WORD + r"|दब\s+गया|दबे)",
+        ),
+    ),
+    (
+        "rollover",
+        (
+            _BOUND_L + r"(?:rollover|overturned|palat\w*|palti|ulati|पलट" + _DEV_WORD + r"|उलट" + _DEV_WORD + r")" + _BOUND_R,
+        ),
+    ),
+    (
+        "traffic_congestion",
+        (
+            r"traffic\s+jam(?:med)?",
+            r"rasta\s+band",
+            _BOUND_L + r"(?:traffic|jam(?:med)?|blocked|ट्रैफिक|जाम)" + _BOUND_R,
+            r"रास्ता\s+बंद",
+        ),
+    ),
+    (
+        "glass_debris",
+        (
+            r"glass\s+debris",
+            r"broken\s+glass",
+            r"shattered\s+glass",
+            _BOUND_L + r"(?:glass|windshield|kaanch|kanch|sheesha|कांच|काँच|शीशा)" + _BOUND_R,
+        ),
+    ),
 )
 
 
@@ -300,16 +397,78 @@ def _extract_victim_count_heuristic(lower_text: str) -> int:
         val = _NUMBER_WORDS.get(match.group(1).lower())
         if val is not None:
             counts.append(val)
+    for match in _REVISED_COUNT_RE.finditer(lower_text):
+        rev = int(match.group(1))
+        if 1 <= rev <= 99:
+            counts.append(rev)
     return max(counts) if counts else 1
 
 
-def _match_keywords(lower_text: str, rules: Sequence[tuple[str, tuple[str, ...]]]) -> list[str]:
+def _split_clauses(lower_text: str) -> list[str]:
+    return [c.strip() for c in _CLAUSE_SPLIT_RE.split(lower_text) if c.strip()]
+
+
+def _is_negated_in_clause(clause: str, start: int, end: int) -> bool:
+    before = clause[max(0, start - 28) : start]
+    after = clause[end : min(len(clause), end + 24)]
+    if _LEADING_NEG_RE.search(before):
+        return True
+    if _TRAILING_NEG_RE.search(after):
+        return True
+    # Hindi/Hinglish "koi ... nahi" / "कोई ... नहीं" in the same clause.
+    if ("koi " in before or "कोई " in before) and _TRAILING_NEG_RE.search(clause[end:]):
+        return True
+    return False
+
+
+def _match_patterns(lower_text: str, rules: Sequence[tuple[str, tuple[str, ...]]]) -> list[str]:
+    clauses = _split_clauses(lower_text)
     matched: list[str] = []
-    padded = f" {lower_text} "
-    for tag, keywords in rules:
-        if any(kw in padded for kw in keywords):
+    for tag, patterns in rules:
+        found_positive = False
+        for clause in clauses:
+            for pat in patterns:
+                for m in re.finditer(pat, clause, re.IGNORECASE):
+                    if tag == "severe_bleeding" and (
+                        "ruk nahi" in clause or "रुक नहीं" in clause
+                    ):
+                        found_positive = True
+                        break
+                    if tag == "suspected_spine_injury" and "hil nahi pa" in m.group(0).lower():
+                        found_positive = True
+                        break
+                    if tag == "limb_fracture" and _GLASS_BREAK_RE.search(clause):
+                        if not re.search(
+                            r"(?:fractur|haddi|leg|arm|pair|haath|hath|पैर|हाथ|हड्डी|फ्रैक्चर)",
+                            clause,
+                            re.IGNORECASE,
+                        ):
+                            continue
+                    if not _is_negated_in_clause(clause, m.start(), m.end()):
+                        found_positive = True
+                        break
+                if found_positive:
+                    break
+            if found_positive:
+                break
+        if found_positive:
             matched.append(tag)
     return matched
+
+
+def _extract_unconscious_count(lower_text: str, victim_count: int) -> int:
+    counts: list[int] = []
+    for clause in _split_clauses(lower_text):
+        for m in _UNCONSCIOUS_COUNT_RE.finditer(clause):
+            if _is_negated_in_clause(clause, m.start(), m.end()):
+                continue
+            token = m.group(1).lower()
+            val = int(token) if token.isdigit() else _NUMBER_WORDS.get(token)
+            if val is not None and val >= 1:
+                counts.append(val)
+    if not counts:
+        return 1
+    return min(victim_count, max(1, max(counts)), 5)
 
 
 def _merge_unique(items: Sequence[str]) -> list[str]:
@@ -344,40 +503,32 @@ def build_button_fallback_report(
     # Explicit user-selected victim_count overrides text; untouched (None) uses text count.
     victim_count = max(1, btn.victim_count) if btn.victim_count is not None else max(1, heuristic_count)
 
-    keyword_injuries = _match_keywords(lower, _INJURY_KEYWORD_RULES) if raw else []
-    keyword_hazards = _match_keywords(lower, _HAZARD_KEYWORD_RULES) if raw else []
+    keyword_injuries = _match_patterns(lower, _INJURY_PATTERNS) if raw else []
+    keyword_hazards = _match_patterns(lower, _HAZARD_PATTERNS) if raw else []
+    clauses = _split_clauses(lower) if raw else []
 
     unresponsive: bool | None = btn.unresponsive
     if unresponsive is None and raw:
-        if any(
-            k in lower
-            for k in (
-                "behosh",
-                "unconscious",
-                "not responding",
-                "hosh nahi",
-                "hosh mein nahi",
-                "jawab nahi",
-                "बेहोश",
-                "होश नहीं",
-                "होश में नहीं",
-                "जवाब नहीं",
-            )
-        ):
+        affirmed_unresp = False
+        negated_unresp = False
+        for clause in clauses:
+            # Guard token boundaries so "behosh nahi" / "बेहोश नहीं" never matches "hosh nahi" / "होश नहीं".
+            if re.search(
+                r"(?:^|[\s,.;:!?()\-])(?:hosh\s+nahi|hosh\s+mein\s+nahi|jawab\s+nahi|not\s+responding|होश\s+नहीं|होश\s+में\s+नहीं|जवाब\s+नहीं)",
+                clause,
+                re.IGNORECASE,
+            ):
+                affirmed_unresp = True
+            for m in re.finditer(r"(?:behosh|unconscious|बेहोश)", clause, re.IGNORECASE):
+                if _is_negated_in_clause(clause, m.start(), m.end()):
+                    negated_unresp = True
+                else:
+                    affirmed_unresp = True
+            if any(k in clause for k in ("hosh mein hai", "conscious", "talking", "baat kar raha", "baat kar rahi", "होश में है", "बात कर रहा", "बात कर रही")):
+                negated_unresp = True
+        if affirmed_unresp:
             unresponsive = True
-        elif any(
-            k in lower
-            for k in (
-                "hosh mein hai",
-                "conscious",
-                "talking",
-                "baat kar raha",
-                "baat kar rahi",
-                "होश में है",
-                "बात कर रहा",
-                "बात कर रही",
-            )
-        ):
+        elif negated_unresp:
             unresponsive = False
 
     abnormal_breathing: bool | None = btn.abnormal_breathing
@@ -390,11 +541,18 @@ def build_button_fallback_report(
                 "not breathing",
                 "breathing slow",
                 "haaf raha",
+                "haanf raha",
+                "haanf",
+                "struggling to breathe",
                 "saans lene mein dikkat",
+                "saans ki nali band",
                 "tez saans",
                 "सांस नहीं",
                 "साँस नहीं",
                 "सांस लेने में दिक्कत",
+                "साँस लेने में दिक्कत",
+                "सांस की नली बंद",
+                "साँस की नली बंद",
                 "तेज सांस",
                 "तेज़ साँस",
                 "हांफ",
@@ -422,7 +580,10 @@ def build_button_fallback_report(
     if heavy_bleeding is None and raw:
         if "severe_bleeding" in keyword_injuries:
             heavy_bleeding = True
-        elif any(k in lower for k in ("khoon nahi", "no bleeding", "खून नहीं")):
+        elif any(
+            k in lower
+            for k in ("khoon nahi", "no bleeding", "not bleeding", "खून नहीं")
+        ):
             heavy_bleeding = False
 
     can_walk: bool | None = btn.can_walk
@@ -435,11 +596,9 @@ def build_button_fallback_report(
                 "cannot walk",
                 "can't walk",
                 "not walking",
-                "gir gaya",
                 "bina sahare",
                 "चल नहीं",
                 "उठ नहीं",
-                "गिर गया",
             )
         ):
             can_walk = False
@@ -448,11 +607,13 @@ def build_button_fallback_report(
             for k in (
                 "chal sakta",
                 "chal sakti",
+                "chal sakte",
                 "walking",
                 "khade hain",
                 "khada hai",
                 "चल सकता",
                 "चल सकती",
+                "चल सकते",
                 "खड़े हैं",
                 "खड़ा है",
             )
@@ -460,7 +621,47 @@ def build_button_fallback_report(
             can_walk = True
 
     airway_compromised: bool | None = btn.airway_compromised
+    if airway_compromised is None and raw:
+        if any(
+            k in lower
+            for k in (
+                "airway is compromised",
+                "airway compromised",
+                "airway blocked",
+                "choking",
+                "saans ki nali band",
+                "gale mein khoon",
+                "blood in the mouth",
+                "सांस की नली बंद",
+                "साँस की नली बंद",
+                "मुंह में खून",
+                "गले में खून",
+            )
+        ):
+            airway_compromised = True
+
     uncontrolled_bleeding: bool | None = btn.uncontrolled_bleeding
+    if uncontrolled_bleeding is None and raw:
+        if any(
+            k in lower
+            for k in (
+                "uncontrolled bleeding",
+                "uncontrolled bleed",
+                "will not stop gushing",
+                "won't stop bleeding",
+                "will not stop bleeding",
+                "bleeding won't stop",
+                "khoon ruk nahi",
+                "खून रुक नहीं",
+                "लगातार रक्तस्राव",
+            )
+        ):
+            uncontrolled_bleeding = True
+        elif any(
+            k in lower
+            for k in ("khoon nahi", "no bleeding", "not bleeding", "खून नहीं")
+        ):
+            uncontrolled_bleeding = False
 
     tags = list(btn.injury_tags) + keyword_injuries
     if abnormal_breathing is True and "not_breathing" not in tags and "unconscious_breathing" not in tags:
@@ -483,22 +684,32 @@ def build_button_fallback_report(
         )
     ) or bool(btn.injury_tags)
 
-    observation = VictimObservation(
-        label="V1",
-        injury_tags=merged_tags,
-        can_walk=can_walk,
-        unresponsive=unresponsive,
-        abnormal_breathing=abnormal_breathing,
-        heavy_bleeding=heavy_bleeding,
-        airway_compromised=airway_compromised,
-        uncontrolled_bleeding=uncontrolled_bleeding,
-    )
+    unresp_count = _extract_unconscious_count(lower, victim_count) if unresponsive is True else 1
+    observations = [
+        VictimObservation(
+            label="V1",
+            injury_tags=merged_tags,
+            can_walk=can_walk,
+            unresponsive=unresponsive,
+            abnormal_breathing=abnormal_breathing,
+            heavy_bleeding=heavy_bleeding,
+            airway_compromised=airway_compromised,
+            uncontrolled_bleeding=uncontrolled_bleeding,
+        )
+    ]
+    for extra_idx in range(2, unresp_count + 1):
+        observations.append(
+            VictimObservation(
+                label=f"V{extra_idx}",
+                unresponsive=True,
+            )
+        )
     return IntakeReport(
         lat=lat,
         lng=lng,
         reported_at=reported_at or _utc_now(),
         victim_count=victim_count,
-        observations=[observation],
+        observations=observations,
         hazards=merged_hazards,
         confidence=0.65 if has_button_answers else 0.4,
         raw_text=raw or None,

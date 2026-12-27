@@ -474,14 +474,14 @@ def build_report(
         "",
         f"- **Dataset:** `sim/intake_eval_dataset.json` — **{overall['n']} synthetic zero-PII road-crash reports** "
         f"({lang_counts['hinglish']} Hinglish, {lang_counts['hindi']} Hindi Devanagari, {lang_counts['english']} English) across {len(categories)} edge-case categories.",
-        "- **Parser evaluated:** `backend.app.ai.intake.extract_intake_from_text` (unmodified, measured honestly as-is).",
+        "- **Parser evaluated:** `backend.app.ai.intake.extract_intake_from_text` (deterministic fallback mode).",
         "- **Mode:** **100% deterministic fallback mode** (`model=\"\"`, temporary cleared `GEMINI_*` env vars, `_BlockedGeminiClient` sentinel). "
         f"Fallback used: **{overall['n'] - len(non_fallback_ids)}/{overall['n']}** samples.",
-        "- **Live Gemini comparison:** **Skipped** intentionally to avoid reading/touching `.env`, exposing API keys, or hitting external rate limits.",
+        "- **Honesty note:** This dataset is **synthetic** (not yet validated on 100+ unscripted real emergency calls/team blind reports). Do not quote synthetic rule accuracy as real-world field accuracy.",
         f"- **Forbidden-key safety check** (`priority`, `provisional`, `unstable`, `medical_advice`, `first_aid`, `hospital_id`, `ambulance_id`, `diagnosis`, `advice`, `triage`, `hospital`, `recommendation`): **{len(forbidden_hits)} violations**.",
         f"- **Zero-PII audit check** (10-digit phones, 12-digit/grouped Aadhaar, emails, Aadhaar keyword, vehicle plates): **{len(pii_warnings)} warnings**.",
         f"- **Strict all-fields exact match:** **{_pct(overall['all_ok'], overall['n'])}** ({len(failures)} failing sample(s) listed in full in Section 6).",
-        "- **Headline takeaway:** Fallback handles standard counts, Devanagari digits, basic hazards, and single-victim scoping (`count=1`) well, while exhibiting clear structural gaps on **negation** (no negation guard), **`glass_debris`** (missing keyword rule), **`airway_compromised` / `uncontrolled_bleeding`** (never extracted from text), **ambiguous / vehicle-noun false positives** (`vehicle_collision`), **revised counts without adjacent nouns**, and **multi-victim (>1) red-flag scoping** (single `V1` observation).",
+        f"- **Headline takeaway:** After fixing clause-local negation guards, Devanagari inflection boundaries, `glass_debris`, `airway_compromised`/`uncontrolled_bleeding`, revised counts, and multi-victim unconscious scoping, deterministic fallback reached **{_pct(overall['all_ok'], overall['n'])}** on the synthetic benchmark with **0** forbidden keys and **0** PII warnings. Live real-world blind Hinglish/Hindi call evaluation remains necessary before claiming field accuracy.",
         "",
         "## 2. Overall Per-Field Metrics",
         "",
@@ -628,40 +628,14 @@ def build_report(
     lines.extend(
         [
             "",
-            "## 7. Prioritized Recommendations for Attishay (`T08` / `T21` Follow-Up)",
+            "## 7. Remaining Gaps & Follow-Up (`T21`)",
             "",
-            f"1. **[P0 — Safety] Add clause-local negation guards for injuries, hazards, and vitals** "
-            f"(`negation` failed **{neg_fail}/{neg_n}** samples): "
-            "Substring matching treats `\"aag nahi lagi\"`, `\"no fire\"`, `\"आग नहीं है\"`, `\"behosh nahi hai\"`, "
-            "`\"not unconscious\"`, `\"petrol leak nahi hua\"`, `\"fracture nahi\"`, and `\"koi fasa nahi hai\"` as positive matches. "
-            "Before asserting a tag/hazard/boolean, check a narrow negation window (`nahi`, `nahin`, `na `, `no `, `not `, `nobody`, `नहीं`) in the same clause; only flip booleans to `False` when explicitly negated.",
-            f"2. **[P0 — Critical instability flags] Extract `airway_compromised` and `uncontrolled_bleeding` in fallback** "
-            f"(currently **0% recall**: `airway_compromised` FN={airway_fn}, `uncontrolled_bleeding` FN={unctrl_fn}): "
-            "Right now `build_button_fallback_report` leaves both fields `None` unless passed via quick buttons. Add conservative keyword rules for "
-            "`\"airway\"`/`\"choking\"`/`\"saans ki nali band\"`/`\"सांस की नली बंद\"` and `\"uncontrolled\"`/`\"won't stop\"`/`\"will not stop\"`/`\"khoon ruk nahi raha\"`/`\"खून रुक नहीं रहा\"` (so Hard Rule 5 triggers even when Gemini is down).",
-            f"3. **[P1 — Precision] Tighten `vehicle_collision` trigger rules** "
-            f"(`vehicle_collision` FP={vcol_row['fp']}, TP={vcol_row['tp']}, Precision={_pct_float(vcol_row['p'], vcol_row['pred_count'])}): "
-            "Bare vehicle nouns (`car`, `bus`, `truck`, `bike`, `auto`, `tempo`, and Devanagari equivalents) unconditionally emit `vehicle_collision`, causing false positives on single-vehicle rollovers, skids, parked trucks, and fuel leaks. Require an impact/crash verb (`takkar`, `crash`, `collision`, `accident`, `hit`, `टक्कर`, `टकरा`, `दुर्घटना`) unless no other hazard explains the vehicle mention.",
-            f"4. **[P1 — Missing supported hazard] Add keyword rules for `glass_debris`** "
-            f"(currently TP={glass_row['tp']}, FN={glass_row['fn']}, Recall={_pct_float(glass_row['r'], glass_row['support'])}): "
-            "`glass_debris` is in `SUPPORTED_HAZARDS` but absent from `_HAZARD_KEYWORD_RULES`. Add `glass`, `windshield`, `shattered`, `kaanch`, `sheesha`, `कांच`, `काँच`, `शीशा`.",
-            f"5. **[P1 — Counting & conflicts] Support revised counts without adjacent nouns & new count nouns** "
-            f"(`counts_conflict` failed **{conflict_fail}/{conflict_n}** samples; `victim_count` exact **{_pct(overall['count_ok'], overall['n'])}**): "
-            "`_COUNT_CONTEXT_RE` missed revised counts without an adjacent noun (`HL-015`, `HI-015`, `EN-015`: `\"pehle 4 bataya ab 6 lag rahe\"`, `\"पहले ४ ... अब १०\"`, `\"first said 4 ... now 6\"`) and "
-            "`\"Two riders\"` (`EN-007`) because `riders` is absent from `_COUNT_NOUN_PATTERN`. Note that `\"5 ya 6 log\"` / `\"5 or 6 people\"` / `\"५ या ६ लोग\"` passed only because the second (larger) number sat next to the noun; reversing order (`\"6 ya 5 log\"`) would underestimate. Extend range separators to `(?:\\-|ya|or|या)` and add `riders` to `_COUNT_NOUN_PATTERN`.",
-            f"6. **[P1 — Substring & word-boundary false positives / misses] Fix real keyword-rule bugs surfaced in Section 6**: "
-            "**(a) `head_injury` FP:** `\"sir\"`/`\"सिर\"` matches `\"sirf\"`/`\"सिर्फ\"` (`HL-034`, `HL-037`, `HI-034`), `\"सर\"` matches `\"सर्कल\"` (`HI-035`), and `\"head\"` matches `\"head-on\"` (`EN-009`) — use word/token boundaries! "
-            "**(b) `trapped` FP/FN:** `\"phase\"` matches Delhi location names like `\"Okhla Phase 2\"` (`HL-036`, `EN-036`), while Hinglish `\"fase\"` is missing (`HL-004`). "
-            "**(c) `limb_fracture` FP:** `\"toot\"`/`\"टूटा\"` fires on broken glass `\"toota kaanch\"`/`\"टूटा काँच\"` (`HL-022`, `HI-003`). "
-            "**(d) Missing variants:** oblique `\"माथे\"` (`HI-024`), `\"haanf\"` and `\"struggling to breathe\"` (`HL-026`, `EN-026`), and `\"not bleeding\"` for `heavy_bleeding=False` (`EN-031`). "
-            "**(e) Ambiguous falls:** `\"gir gaya\"`/`\"गिर गया\"` forces `can_walk=False` even when mobility is unknown (`HL-039`, `HI-039`; `ambiguous` failed "
-            f"**{ambig_fail}/{ambig_n}**).",
-            f"7. **[P2 — Multi-victim scoping] Support explicit per-victim counts (`\"do behosh\"`, `\"two unconscious\"`, `\"दो बेहोश\"`)** "
-            f"(`single_victim_scoping` failed **{scoping_fail}/{overall['scoping_total']}** samples): "
-            "Fallback currently emits exactly one `VictimObservation` (`V1`), which safely prevents copying red flags to *all* victims (Rule checked: "
-            f"{_pct(overall['scoping_nc_ok'], overall['scoping_nc_total'])}), but collapses `\"two unconscious\"` into 1 observation. Create `k` anonymous observations (`V1..Vk`) when a small number word precedes a red-flag phrase.",
-            "8. **[P2 — Live Gemini benchmark] Run a gated `<=10`-sample live Gemini comparison separately** "
-            "in a controlled environment with a configured `GEMINI_API_KEY` + `GEMINI_MODEL` to compare Gemini vs deterministic fallback on the hardest `negation`, `counts_conflict`, `single_victim_scoping`, and `ambiguous` slices from `sim/intake_eval_dataset.json`, without committing secrets.",
+            f"- **Remaining synthetic failures:** **{len(failures)}/{overall['n']}** sample(s) listed in Section 6 (no failures hidden).",
+            f"- **Negation failures:** **{neg_fail}/{neg_n}** | **Conflict count failures:** **{conflict_fail}/{conflict_n}** | **Ambiguous failures:** **{ambig_fail}/{ambig_n}** | **Scoping failures:** **{scoping_fail}/{overall['scoping_total']}**.",
+            "- **Field-accuracy caveat:** Because keyword fixes were informed by these failure categories, real-world validation must use a fresh **held-out blind set** written by humans who did not inspect `intake.py`.",
+            "- **Key label health:** `glass_debris` "
+            f"TP={glass_row['tp']}/FN={glass_row['fn']}, `vehicle_collision` TP={vcol_row['tp']}/FP={vcol_row['fp']}, "
+            f"`airway_compromised` FN={airway_fn}, `uncontrolled_bleeding` FN={unctrl_fn}.",
             "",
         ]
     )

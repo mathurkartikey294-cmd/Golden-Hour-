@@ -13,6 +13,7 @@ import {
 import type {
   Ambulance,
   Assignment,
+  HazardAnalyzeResponse,
   Hospital,
   Incident,
   LiveEvent,
@@ -50,6 +51,10 @@ export default function CommandPage() {
   const [lastEvent, setLastEvent] = useState<string>("Connecting to backend...");
   const [busy, setBusy] = useState(false);
   const [audit, setAudit] = useState<OverrideAuditResponse | null>(null);
+  const [hazardResult, setHazardResult] = useState<HazardAnalyzeResponse | null>(null);
+  const [selectedHazards, setSelectedHazards] = useState<string[]>([]);
+  const [hazardBusy, setHazardBusy] = useState(false);
+  const [hazardMsg, setHazardMsg] = useState<string | null>(null);
 
   const selectedIncidentIdRef = useRef<string>("");
 
@@ -174,6 +179,64 @@ export default function CommandPage() {
   const hospitalById = new Map(hospitals.map((h) => [h.id, h]));
   const ambulanceById = new Map(ambulances.map((a) => [a.id, a]));
 
+  const redCount = incident
+    ? incident.victims.filter((v) => v.priority === "RED").length
+    : 0;
+  const unstableCount = incident
+    ? incident.victims.filter((v) => v.unstable).length
+    : 0;
+  const unknownHospitals = hospitals.filter((h) => h.status === "UNKNOWN").length;
+  const freeBaysTotal = hospitals.reduce(
+    (sum, h) => sum + (h.status === "DIVERT" ? 0 : h.free_resus_bays),
+    0,
+  );
+  const routeLockedCount = assignments.filter((a) => a.route_locked).length;
+
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setHazardMsg("Image exceeds 5 MB limit — please use a smaller photo.");
+      e.target.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      if (typeof reader.result !== "string") return;
+      setHazardBusy(true);
+      setHazardMsg(null);
+      try {
+        const res = await api.analyzePhotoHazards(reader.result);
+        setHazardResult(res);
+        setSelectedHazards(res.hazards.map((h) => h.hazard));
+      } catch {
+        setHazardResult(null);
+        setSelectedHazards([]);
+        setHazardMsg("Photo hazard service unreachable — inspect and confirm manually.");
+      } finally {
+        setHazardBusy(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleConfirmHazards = async () => {
+    if (!incident || selectedHazards.length === 0) return;
+    setHazardBusy(true);
+    setHazardMsg(null);
+    try {
+      const res = await api.confirmIncidentHazards(incident.id, selectedHazards);
+      setIncident(res.incident);
+      setHazardMsg(
+        `Confirmed scene hazards on ${incident.id}: ${selectedHazards.join(", ")}.`,
+      );
+    } catch {
+      setHazardMsg("Could not confirm hazards (check backend / dispatcher role).");
+    } finally {
+      setHazardBusy(false);
+    }
+  };
+
   return (
     <section className="stack">
       <div className="row-between">
@@ -253,6 +316,31 @@ export default function CommandPage() {
           </Link>
         </div>
       )}
+
+      <div className="kpi-grid" aria-label="Live dispatch summary">
+        <div className="kpi-card accent-blue">
+          <div className="kpi-value tabular-nums">{incident?.victim_count ?? 0}</div>
+          <div className="kpi-label">Victims</div>
+        </div>
+        <div className="kpi-card accent-red">
+          <div className="kpi-value tabular-nums">
+            {redCount} / {unstableCount}
+          </div>
+          <div className="kpi-label">RED / Unstable</div>
+        </div>
+        <div className="kpi-card accent-green">
+          <div className="kpi-value tabular-nums">{freeBaysTotal}</div>
+          <div className="kpi-label">Free Resus Bays (Sim)</div>
+        </div>
+        <div className="kpi-card accent-amber">
+          <div className="kpi-value tabular-nums">{unknownHospitals}</div>
+          <div className="kpi-label">Unknown Hospitals</div>
+        </div>
+        <div className="kpi-card accent-blue">
+          <div className="kpi-value tabular-nums">{routeLockedCount}</div>
+          <div className="kpi-label">Route Locked (&lt;5m)</div>
+        </div>
+      </div>
 
       <CommandMap
         incident={incident}
@@ -392,6 +480,74 @@ export default function CommandPage() {
             </div>
           ))}
         </div>
+      </div>
+
+      <div className="card">
+        <h2 style={{ margin: "0 0 8px", fontSize: "17px" }}>
+          Scene Photo Hazard Check (Non-Diagnostic)
+        </h2>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Checks only <strong>fire, smoke, rollover, trapped</strong>. Never diagnoses
+          injuries or sets triage priority; images are discarded immediately after analysis
+          and require dispatcher confirmation.
+        </p>
+        <div className="row">
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            aria-label="Upload crash scene photo for non-diagnostic hazard check"
+            disabled={hazardBusy || dataSource !== "live"}
+            onChange={handlePhotoUpload}
+          />
+          {hazardBusy && <span className="badge badge-blue">Analyzing...</span>}
+          {hazardResult?.media_deleted && (
+            <span className="badge badge-green">Media deleted</span>
+          )}
+        </div>
+        {hazardResult && (
+          <div className="stack" style={{ marginTop: "10px" }}>
+            <div className="muted">
+              Provider: <strong>{hazardResult.provider ?? "manual fallback"}</strong>
+              {hazardResult.warnings.length > 0 ? ` · ${hazardResult.warnings[0]}` : ""}
+            </div>
+            <div className="row">
+              {["fire", "smoke", "rollover", "trapped"].map((hz) => {
+                const match = hazardResult.hazards.find((h) => h.hazard === hz);
+                const active = selectedHazards.includes(hz);
+                return (
+                  <button
+                    key={hz}
+                    type="button"
+                    className={`btn btn-chip ${active ? "active" : ""}`}
+                    onClick={() =>
+                      setSelectedHazards((prev) =>
+                        prev.includes(hz) ? prev.filter((x) => x !== hz) : [...prev, hz],
+                      )
+                    }
+                  >
+                    {hz}
+                    {match ? ` (${Math.round(match.confidence * 100)}%)` : ""}
+                  </button>
+                );
+              })}
+            </div>
+            <div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={hazardBusy || !incident || selectedHazards.length === 0}
+                onClick={() => void handleConfirmHazards()}
+              >
+                Confirm Selected Hazards
+              </button>
+            </div>
+          </div>
+        )}
+        {hazardMsg && (
+          <div className="alert alert-info" style={{ marginTop: "10px" }}>
+            {hazardMsg}
+          </div>
+        )}
       </div>
 
       <div className="card">

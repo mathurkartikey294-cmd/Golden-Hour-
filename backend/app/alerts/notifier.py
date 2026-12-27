@@ -207,6 +207,8 @@ def _summarize_event(event: LiveEvent) -> str:
         return f"Plan updated ({p.get('reason')}, rerouted={len(rerouted)})"
     if event.type == "AGENCY_ALERTS_EVALUATED":
         return f"Agency alerts evaluated ({len(p.get('alerts', []))} triggered)"
+    if event.type == "HAZARDS_CONFIRMED":
+        return f"Dispatcher confirmed hazards: {', '.join(p.get('hazards', []))}"
     return event.type
 
 

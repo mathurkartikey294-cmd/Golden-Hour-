@@ -16,12 +16,16 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body>
+        <a href="#main-content" className="skip-link">
+          Skip to main content
+        </a>
         <div className="sim-banner">
           SIMULATED DATA — Decision-support prototype. Does not replace 112 / CATS /
           emergency services. No patient PII stored.
         </div>
         <nav className="top-nav" aria-label="Primary">
           <Link href="/" className="top-nav-brand">
+            <span className="brand-dot" aria-hidden="true" />
             Golden Hour · SIMULATED
           </Link>
           <div className="top-nav-links">
@@ -29,9 +33,12 @@ export default function RootLayout({
             <Link href="/command">Command Map</Link>
             <Link href="/crew">Crew</Link>
             <Link href="/hospital">Hospital</Link>
+            <Link href="/replay">Replay</Link>
           </div>
         </nav>
-        <main className="container">{children}</main>
+        <main id="main-content" className="container">
+          {children}
+        </main>
       </body>
     </html>
   );

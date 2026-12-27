@@ -5,14 +5,20 @@ Owner: Pushpit.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
 
-from backend.app.alerts.notifier import MultiAgencyNotifier, build_incident_replay
+from backend.app.alerts.notifier import (
+    MultiAgencyNotifier,
+    build_incident_replay,
+    should_alert_fire,
+)
 from backend.app.api.auth import (
     AuthManager,
     AuthPrincipal,
@@ -26,7 +32,12 @@ from backend.app.ai.first_aid import (
     get_first_aid_cards,
     list_supported_tags,
 )
+from backend.app.ai.hazard import (
+    ALLOWED_PHOTO_HAZARDS_SET,
+    analyze_photo_hazards,
+)
 from backend.app.ai.intake import ButtonFallbackInput, extract_intake_from_text
+from backend.app.ai.voice import process_voice_intake
 from backend.app.core.state import OptimizerFn, StateStore, default_optimize
 from pydantic import BaseModel, ConfigDict, Field
 from contracts.schemas import (
@@ -65,6 +76,44 @@ class TextIntakeRequest(BaseModel):
     heavy_bleeding: bool | None = None
     airway_compromised: bool | None = None
     uncontrolled_bleeding: bool | None = None
+
+
+class VoiceIntakeRequest(BaseModel):
+    """Voice-to-IntakeReport request routed through `T22` with text/button fallback."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    audio_base64: str | None = Field(default=None, max_length=15_000_000)
+    mime_type: str = Field(default="audio/wav", max_length=100)
+    fallback_text: str = Field(default="", max_length=4000)
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lng: float = Field(..., ge=-180.0, le=180.0)
+    direction: str | None = None
+    victim_count: int | None = Field(default=None, ge=1, le=50)
+    injury_tags: list[str] = Field(default_factory=list)
+    hazards: list[str] = Field(default_factory=list)
+    can_walk: bool | None = None
+    unresponsive: bool | None = None
+    abnormal_breathing: bool | None = None
+    heavy_bleeding: bool | None = None
+    airway_compromised: bool | None = None
+    uncontrolled_bleeding: bool | None = None
+
+
+class HazardAnalyzeRequest(BaseModel):
+    """Non-diagnostic photo hazard analysis request (`T24`; never auto-updates incident)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image_base64: str = Field(..., min_length=1, max_length=7_500_000)
+
+
+class ConfirmHazardsRequest(BaseModel):
+    """Explicit dispatcher confirmation merging scene hazards onto an incident (`T24`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    hazards: list[str] = Field(..., min_length=1, max_length=4)
 
 
 class LoginRequest(BaseModel):
@@ -441,6 +490,181 @@ async def submit_intake_text(body: TextIntakeRequest, request: Request) -> JSONR
             "follow_up_questions": extracted.follow_up_questions,
         },
     )
+
+
+@router.post("/intake/voice", status_code=status.HTTP_201_CREATED)
+async def submit_intake_voice(body: VoiceIntakeRequest, request: Request) -> JSONResponse:
+    """Transcribe Hinglish/Hindi/English audio (`T22`) with text/button fallback and optimize."""
+    services = _get_services(request)
+    _enforce_intake_rate_limit(request, services)
+    buttons = ButtonFallbackInput(
+        victim_count=body.victim_count,
+        injury_tags=tuple(body.injury_tags),
+        hazards=tuple(body.hazards),
+        can_walk=body.can_walk,
+        unresponsive=body.unresponsive,
+        abnormal_breathing=body.abnormal_breathing,
+        heavy_bleeding=body.heavy_bleeding,
+        airway_compromised=body.airway_compromised,
+        uncontrolled_bleeding=body.uncontrolled_bleeding,
+    )
+    voice_res = process_voice_intake(
+        audio_base64=body.audio_base64,
+        mime_type=body.mime_type,
+        fallback_text=body.fallback_text,
+        lat=body.lat,
+        lng=body.lng,
+        buttons=buttons,
+    )
+    extracted = voice_res.extraction
+    report = (
+        extracted.report.model_copy(update={"direction": body.direction})
+        if body.direction is not None
+        else extracted.report
+    )
+    incident, merged = services.store.ingest_intake(report)
+    incident, assignments, rerouted = services.store.reoptimize_incident(
+        incident.id,
+        optimizer_fn=services.optimizer_fn,
+    )
+    if merged:
+        await services.emit_event(
+            "INCIDENT_MERGED",
+            incident_id=incident.id,
+            payload={
+                "victim_count": incident.victim_count,
+                "report_count": incident.report_count,
+                "count_conflict": incident.count_conflict,
+                "hazards": incident.hazards,
+                "direction": incident.direction,
+                "used_voice_fallback": voice_res.used_voice_fallback,
+            },
+        )
+        plan_reason = "duplicate_voice_report_merged"
+        http_status = status.HTTP_200_OK
+    else:
+        await services.emit_event(
+            "INCIDENT_CREATED",
+            incident_id=incident.id,
+            payload={
+                "victim_count": incident.victim_count,
+                "hazards": incident.hazards,
+                "direction": incident.direction,
+                "provisional": True,
+                "used_voice_fallback": voice_res.used_voice_fallback,
+            },
+        )
+        plan_reason = "initial_voice_intake"
+        http_status = status.HTTP_201_CREATED
+
+    await services.emit_event(
+        "PLAN_UPDATED",
+        incident_id=incident.id,
+        payload={
+            "reason": plan_reason,
+            "assignment_count": len(assignments),
+            "rerouted_victims": rerouted,
+        },
+    )
+    return JSONResponse(
+        status_code=http_status,
+        content={
+            "incident": incident.model_dump(mode="json"),
+            "assignments": [a.model_dump(mode="json") for a in assignments],
+            "merged": merged,
+            "transcript": voice_res.transcript,
+            "transcription_provider": voice_res.transcription_provider,
+            "used_voice_fallback": voice_res.used_voice_fallback,
+            "media_deleted": voice_res.media_deleted,
+            "voice_error": voice_res.voice_error,
+            "warnings": voice_res.warnings,
+            "used_fallback": extracted.used_fallback,
+            "model_used": extracted.model_used,
+            "follow_up_questions": extracted.follow_up_questions,
+        },
+    )
+
+
+@router.post("/hazards/analyze")
+def analyze_hazards(body: HazardAnalyzeRequest, request: Request) -> dict[str, Any]:
+    """Analyze a scene photo for 4 non-diagnostic hazards (`T24`); discards media immediately."""
+    services = _get_services(request)
+    _enforce_intake_rate_limit(request, services)
+    return analyze_photo_hazards(body.image_base64).to_dict()
+
+
+@router.post("/incidents/{incident_id}/hazards/confirm")
+async def confirm_incident_hazards(
+    incident_id: str,
+    body: ConfirmHazardsRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Merge dispatcher-confirmed non-diagnostic hazards onto an incident (`T24`)."""
+    services = _get_services(request)
+    principal = _require_roles(request, services, {Role.DISPATCHER})
+    normalized = [h.strip().lower() for h in body.hazards if h.strip()]
+    invalid = [h for h in normalized if h not in ALLOWED_PHOTO_HAZARDS_SET]
+    if not normalized or invalid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Only allowed scene hazards can be confirmed: {sorted(ALLOWED_PHOTO_HAZARDS_SET)}.",
+        )
+    try:
+        incident = services.store.add_confirmed_hazards(
+            incident_id,
+            normalized,
+            actor_id=principal.actor_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    await services.emit_event(
+        "HAZARDS_CONFIRMED",
+        incident_id=incident.id,
+        payload={
+            "hazards": normalized,
+            "actor_id": principal.actor_id,
+        },
+    )
+    return {
+        "incident": incident.model_dump(mode="json"),
+        "fire_alert_rule": should_alert_fire(incident),
+    }
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+@router.get("/benchmarks/summary")
+def get_benchmarks_summary() -> dict[str, Any]:
+    """Serve verified T06 & T17 simulated benchmark summaries for the Replay Dashboard (T25)."""
+    t06_path = _REPO_ROOT / "sim" / "report.json"
+    t17_path = _REPO_ROOT / "sim" / "stress_report.json"
+    t06_summary: dict[str, Any] | None = None
+    t17_summary: dict[str, Any] | None = None
+    if t06_path.is_file():
+        try:
+            t06_raw = json.loads(t06_path.read_text(encoding="utf-8"))
+            t06_summary = {
+                "metadata": t06_raw.get("metadata", {}),
+                "all_scenarios": t06_raw.get("all_scenarios", {}),
+            }
+        except (OSError, ValueError):
+            t06_summary = None
+    if t17_path.is_file():
+        try:
+            t17_raw = json.loads(t17_path.read_text(encoding="utf-8"))
+            t17_summary = {
+                "metadata": t17_raw.get("metadata", {}),
+                "modes": t17_raw.get("modes", []),
+                "findings": t17_raw.get("findings", []),
+            }
+        except (OSError, ValueError):
+            t17_summary = None
+    return {
+        "data_mode": "SIMULATED",
+        "t06": t06_summary,
+        "t17": t17_summary,
+    }
 
 
 @router.get("/incidents")
