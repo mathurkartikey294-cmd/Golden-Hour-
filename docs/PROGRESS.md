@@ -144,3 +144,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
   - No `contracts/` files changed.
 - **Left:** Human browser/mobile visual click-through and PR review/merge by Pushpit or Attishay before merging `kartikey/ui-caller-live-fixes` into `main`.
 - **Problems:** `sim/test_run_comparison.py::test_no_ortools_imported_at_module_load` fails only if run in the same pytest process as `backend/tests` (passes `7/7` standalone). Browser DevTools MCP is unavailable in this session, so visual DOM/Leaflet/click interaction could not be automated.
+
+### 2026-12-27 — T13 marked DONE by team sign-off (`kartikey/ui-caller-live-fixes`)
+- **Changed:** Marked `T13` as `DONE` in `docs/TASKS.md` (Phase 1 table `14/14 DONE`) to unblock Phase 2 work, with an explicit honesty note recording what passed (3/3 live API runs, live Gemini intake, `312` backend + `7` sim tests, `9/9` Next.js build) vs. deferred human pre-demo items (UI click-through polish and WHO / Indian Red Cross text in `data/first_aid.json`).
+- **Left:** Push & PR `kartikey/ui-caller-live-fixes` into `main`; proceed with Phase 2 (`T15`, `T16`, `T17`, `T26`, `T27`); complete human-only items before stage demo.
+- **Problems:** None.

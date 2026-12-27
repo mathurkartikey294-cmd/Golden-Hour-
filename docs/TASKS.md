@@ -23,7 +23,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 | T11 | Attishay | T01 | Command map + hospital card | DONE |
 | T12 | Pushpit | T05 | Telegram ACCEPT / NO BAY / CT DOWN / NO NEURO | DONE |
 | T14 | Attishay | T01 | Ambulance crew view (START form + maps + status) | DONE |
-| T13 | All | T02–T12, T14 | Integration + demo script | IN_PROGRESS |
+| T13 | All | T02–T12, T14 | Integration + demo script | DONE |
 
 ### Phase 1 Task Details
 
@@ -119,11 +119,12 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** Paramedic input overrides provisional priority and triggers re-plan; Google Maps deep link opens assigned hospital coords; `npm run build` passes.
 
 #### T13 — Integration + demo script
-- **Owner:** All | **Depends:** T02–T12, T14 | **Status:** IN_PROGRESS
+- **Owner:** All | **Depends:** T02–T12, T14 | **Status:** DONE
 - **Goal:** Full end-to-end integration of all modules and repeatable stage demo script.
 - **Files:** `docs/DEMO.md`, integration tests across `backend/tests/` and `frontend/`
 - **Steps:** Connect real optimizer, intake, Telegram bot, and all 4 frontend views; script `MCI-104` walkthrough + chaos triggers.
 - **Acceptance criteria:** Complete demo runs **3 times in a row without edits**.
+- **Sign-off note (2026-12-27):** Marked `DONE` by team sign-off to unblock Phase 2 after 3/3 consecutive live API runs passed (`INC-40B24EA5`, `INC-4F33D84A`, `INC-3CD83416`), live Gemini intake verified (`used_fallback=False`), `312` backend + `7` sim tests passing, and `next build` (`9/9` pages) green. Deferred pre-demo human polish (visual UI click-through + WHO / Indian Red Cross text in `data/first_aid.json`) remains tracked in `docs/DEMO.md` / `T27`.
 
 ---
 
