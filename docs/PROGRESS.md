@@ -96,3 +96,8 @@ Append-only. Every PR must add an entry with: date, task ID, owner, what changed
   - Updated `docs/TASKS.md` (`T01`, `T13` → `IN_PROGRESS`).
 - **Left:** Pushpit's `T01` approval; `T06` `--with-t04` report generation in Python 3.11/3.12 venv; human-pasted WHO / Indian Red Cross text in `data/first_aid.json`; local `.env` keys (`GEMINI_API_KEY`, `GEMINI_MODEL`, optional Telegram token); executing `docs/DEMO.md` 3× in a row without edits.
 - **Problems:** Local Python `3.15-32` lacks `ortools`/`fastapi`/`httpx`; full integration smoke test `test_integration_t13.py` is verified via GitHub Actions CI on Python 3.11.
+
+### 2026-12-27 — T13 first-aid API glue (Pushpit)
+- **Changed:** Added `GET /first-aid` (supported tags + deduplicated multi-tag lookup) and `GET /first-aid/{injury_tag}` wired directly to `backend/app/ai/first_aid.py` (`T10`); left `data/first_aid.json` untouched with `TODO_VERIFIED_TEXT` placeholders only and kept Pushpit `PENDING` on `T01` per user instruction. Extended `backend/tests/test_integration_t13.py` to verify known and fallback cards.
+- **Left:** Pushpit `T01` approval when ready; human-pasted WHO / Indian Red Cross text in `data/first_aid.json`; live 3× stage demo runs logged in `docs/DEMO.md`; Kartikey to review and merge PR into `main`.
+- **Problems:** None.
