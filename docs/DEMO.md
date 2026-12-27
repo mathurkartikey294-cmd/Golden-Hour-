@@ -94,3 +94,28 @@ Invoke-RestMethod -Method Post http://localhost:8000/chaos -ContentType "applica
 | 1 | — | — | [ ] | [ ] | Pending live run |
 | 2 | — | — | [ ] | [ ] | Pending live run |
 | 3 | — | — | [ ] | [ ] | Pending live run |
+
+### Local Verification Snapshot (2026-12-27)
+
+No packages were installed and no source/data files were modified during this check (`0d2e867`). Live `localhost:8000` (`uvicorn`) and browser `localhost:3000` runs were **NOT** executed, so all 3× acceptance rows above remain unchecked.
+
+**What actually ran & passed:**
+- **Pytest (scratch 64-bit Python `3.12.15` venv, `ortools==9.15.6755`):** `245 passed in 12.03s` (exit code `0`) across `test_contracts.py`, `test_seed_data.py`, `test_triage.py`, `test_routing.py`, `test_optimizer.py`, `test_first_aid.py`, `test_intake.py`, `test_v2_upgrades.py`, and `test_routing_osrm.py`.
+- **In-process `TestClient` route check (NOT live `uvicorn` `localhost:8000`):** mounted `backend.app.api.routes.router` directly on a temp SQLite `StateStore` bypassing `backend.app.main`'s `load_dotenv()`. All checked Phase 1 steps returned HTTP `200`/`201` with expected behavior and no runtime exceptions:
+  - `GET /health` -> `200` (`status=ok`, `data_mode=SIMULATED`).
+  - `POST /intake/text` (no `GEMINI_API_KEY`) -> `201`, `used_fallback=true`, `model_used=null`, no top-level `priority` key, `5` victims / `5` assignments.
+  - Same-lane duplicate (`NORTHBOUND`, count `4 < 5`) -> `200`, `merged=true`, kept `victim_count=5`, `report_count=2`, `count_conflict=true`. Opposite lane (`SOUTHBOUND`, count `2`) -> `201`, `merged=false`, separate incident.
+  - `POST /victims/{id}/triage` (`PARAMEDIC`) -> `200`, `provisional=false`, `unstable=true`, `priority=RED`.
+  - `POST /hospitals/SIM-H08/respond` (`CT_DOWN`) -> `200`, `ct_available=false`, `status=ACCEPT` (moved `head_injury` victim to `SIM-H01`; reassigned non-CT victim into `SIM-H08`, confirming the whole hospital is not blocked).
+  - `POST /ambulances/SIM-A01/status` (`EN_ROUTE_HOSPITAL`, `eta_hospital_remaining_min=2.5`) -> `200`, `route_locked=true`; re-fired `POST /chaos` `CT_DOWN` -> `200`, locked victim stayed at `SIM-H01` (`rerouted_victims=[]`).
+  - `POST /chaos` `HOSPITAL_SILENT` -> `200`, `status=UNKNOWN` (never `FULL`); unlocked victim rerouted off `SIM-H02`; locked victim at `SIM-H01` stayed locked with `call_hospital=true`.
+  - `POST /chaos` `ROAD_JAM` (`SIM-H01`, `+25 min`) -> `200`, affected both incidents and rerouted `1` victim.
+  - `GET /audit/overrides` -> `200`, `5` immutable entries (`CT_DOWN`, `UNKNOWN`, `ROAD_JAM`).
+- **Read-only compliance checks:** `data/first_aid.json` contains `9` entries (`fallback` + `8` protocols), all strictly `TODO_VERIFIED_TEXT` with `source_name=null` and `source_url=null`.
+
+**Blocked / Not Completed:**
+- **Live backend startup (`localhost:8000`) BLOCKED:** scratch `venv-py312` lacks `uvicorn`, `python-dotenv` (`backend.app.main` fails on line 12: `ModuleNotFoundError: No module named 'dotenv'`), `websockets`, `google-genai`, and `python-telegram-bot`, and has no `pip` module. Consequently, `test_api.py`, `test_dedup_chaos.py`, and `test_integration_t13.py` fail collection on `dotenv`, and `test_telegram.py` fails collection on `telegram`. System Python (`3.15.0rc3`, 32-bit) lacks `fastapi`, `ortools`, `uvicorn`, `dotenv`, `websockets`, `google-genai`, `telegram`, and `httpx`. Install `backend/requirements.txt` into a fresh 64-bit Python `3.11`/`3.12` venv (or via `uv pip install`) before running `uvicorn`.
+- **Frontend `npm run build` FAILED (exit code `1`):** in `C:\Users\Admin\golden-hour\frontend` (Node `v24.21.0`, npm `11.19.0`), `next build` failed with `'next' is not recognized as an internal or external command`. `node_modules` is incomplete/partial (`node_modules\.bin` has `0` entries, leftover temp dirs `.nanoid-*`/`.next-*`/`.semver-*`/`.typescript-*`, no `package-lock.json`); run a clean `npm install` before building or running `npm run dev`.
+- **Missing `.env` / secrets:** no `.env` exists in the repo root or main checkout (`GEMINI_API_KEY`, `GEMINI_MODEL`, optional `TELEGRAM_BOT_TOKEN` & `TELEGRAM_HOSPITAL_CHAT_IDS_JSON` unset).
+- **Human-verified first-aid text pending:** `data/first_aid.json` still has `TODO_VERIFIED_TEXT` placeholders (must be filled by humans from WHO / Indian Red Cross with source URLs before any medical-text claim).
+- **Pending `T01` sign-off:** `docs/TASKS.md` still shows `T01` as `IN_PROGRESS` (Pushpit's approval pending).
