@@ -1,0 +1,26 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    ports:
+      - "8000:8000"
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATA_MODE: SIMULATED
+      DATABASE_URL: sqlite:////app/state/golden_hour.db
+      AUTH_ENABLED: ${AUTH_ENABLED:-false}
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}
+      AUTH_USERS_JSON: ${AUTH_USERS_JSON:-{}}
+      RATE_LIMIT_INTAKE_PER_MIN: ${RATE_LIMIT_INTAKE_PER_MIN:-30}
+      ROUTING_PROVIDER: ${ROUTING_PROVIDER:-haversine}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_HOSPITAL_CHAT_IDS_JSON: ${TELEGRAM_HOSPITAL_CHAT_IDS_JSON:-{}}
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+    volumes:
+      - golden_hour_state:/app/state
+
+volumes:
+  golden_hour_state:

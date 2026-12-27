@@ -5,6 +5,7 @@ Owner: Pushpit.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -1020,6 +1021,29 @@ async def inject_chaos(body: ChaosRequest, request: Request) -> dict[str, Any]:
         "rerouted_victims": all_rerouted,
         "hospital": hospital_payload,
         "victim": victim_payload,
+    }
+
+
+@router.post("/demo/reset")
+async def reset_demo(request: Request) -> dict[str, Any]:
+    """Reset runtime SQLite demo state back to clean seeds (blocked in production)."""
+    services = _get_services(request)
+    if os.getenv("APP_ENV", "development").strip().lower() == "production":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo reset is disabled when APP_ENV=production.",
+        )
+    principal = _require_roles(request, services, {Role.DISPATCHER})
+    counts = services.store.reset_demo_state(actor_id=principal.actor_id)
+    await services.emit_event(
+        "DEMO_RESET",
+        incident_id=None,
+        payload={"counts": counts, "actor_id": principal.actor_id},
+    )
+    return {
+        "status": "reset",
+        "data_mode": services.store.config.data_mode,
+        **counts,
     }
 
 

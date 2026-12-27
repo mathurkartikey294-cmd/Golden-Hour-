@@ -214,6 +214,42 @@ class StateStore:
         with self._lock:
             self._conn.close()
 
+    def reset_demo_state(self, *, actor_id: str = "demo_reset") -> dict[str, int]:
+        """Reset all runtime SQLite tables back to clean seed state (never edits seed JSON)."""
+        now_iso = utc_now().isoformat()
+        with self._lock:
+            for table in (
+                "assignments",
+                "victims",
+                "incidents",
+                "hospital_overrides",
+                "road_jams",
+                "events",
+                "override_audit_log",
+                "ambulances",
+            ):
+                self._conn.execute(f"DELETE FROM {table}")
+            for amb in self._seed_ambulances.values():
+                self._conn.execute(
+                    """
+                    INSERT INTO ambulances (id, payload_json, updated_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (amb.id, amb.model_dump_json(), now_iso),
+                )
+            self._conn.commit()
+            self.record_override_audit(
+                hospital_id="SYSTEM",
+                action="DEMO_RESET",
+                incident_id=None,
+                actor_id=actor_id,
+                note="reset_demo_state",
+            )
+            return {
+                "hospitals": len(self._seed_hospitals),
+                "ambulances": len(self._seed_ambulances),
+            }
+
     def _load_seed_hospitals(self) -> dict[str, Hospital]:
         raw = json.loads(self._hospitals_path.read_text(encoding="utf-8"))
         return {item["id"]: Hospital.model_validate(item) for item in raw}
