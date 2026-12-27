@@ -16,7 +16,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 | T04 | Kartikey | T02, T03 | CP-SAT optimizer | DONE |
 | T05 | Pushpit | T01 | REST + WebSocket + state (stub optimizer until T04 is merged) | DONE |
 | T06 | Kartikey | T04 | Naive vs greedy vs optimal on 100 random seeded scenarios | IN_PROGRESS |
-| T07 | Pushpit | T04, T05 | Dedup, split, chaos: CT down, deterioration, road jam | TODO |
+| T07 | Pushpit | T04, T05 | Dedup, split, chaos: CT down, deterioration, road jam | DONE |
 | T08 | Attishay | T01 | Gemini text -> IntakeReport, with button fallback | DONE |
 | T09 | Attishay | T01 | Caller view + YES/NO confirmation | DONE |
 | T10 | Pushpit | T01 | First-aid router from JSON | DONE |
@@ -70,7 +70,7 @@ Status values: `TODO` | `IN_PROGRESS` | `IN_REVIEW` | `DONE` | `BLOCKED`
 - **Acceptance criteria:** Reproducible run produces report covering all clarification metrics, explicitly including cases where optimal does worse.
 
 #### T07 — Dedup, split, chaos
-- **Owner:** Pushpit | **Depends:** T04, T05 | **Status:** TODO
+- **Owner:** Pushpit | **Depends:** T04, T05 | **Status:** DONE
 - **Goal:** Implement duplicate report merging (max victim count, conflict flag), dispatcher `SPLIT`, and chaos injection (`CT_DOWN`, deterioration, `ROAD_JAM`, `NO_NEURO`, `NO_BAY`, `HOSPITAL_SILENT`).
 - **Files:** `backend/app/core/dedup.py`, `backend/app/api/routes.py`, `backend/tests/test_dedup_chaos.py`
 - **Steps:** Implement GPS radius + time window clustering using max (never sum); add `SPLIT`; wire `/chaos` endpoint with automatic re-optimization.

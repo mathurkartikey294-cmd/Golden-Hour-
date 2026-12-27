@@ -1025,11 +1025,12 @@ def _solve_cp_sat_once(
             if hosp.designated:
                 obj_terms.append(-_DESIGNATED_TIE_BONUS * hosp_var[(victim.id, hosp.id)])
 
-        # Exact-tie ALS preference for RED/unstable free victims.
+        # Exact-tie ALS preference for RED/unstable free victims; UNSTABLE breaks ties over stable RED.
         if _prefer_als(victim) and victim.id not in data.locked_by_victim and max_trips > 0:
+            als_bonus = _ALS_TIE_BONUS * (2 if victim.unstable else 1)
             for amb in data.als_ambulances:
                 for k in range(1, max_trips + 1):
-                    obj_terms.append(-_ALS_TIE_BONUS * trip_assign[(victim.id, amb.id, k)])
+                    obj_terms.append(-als_bonus * trip_assign[(victim.id, amb.id, k)])
 
     model.Minimize(sum(obj_terms))
 
