@@ -40,6 +40,7 @@ import math
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Final
 
 from ortools.sat.python import cp_model
@@ -253,15 +254,12 @@ def _eligible_hospitals(
     return (non_divert if non_divert else capable), False, False
 
 
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
 def _initial_wait_min(amb: Ambulance, incident: Incident) -> float:
-    a_dt = amb.available_at
-    i_dt = incident.reported_at
-    if (a_dt.tzinfo is None) != (i_dt.tzinfo is None):
-        raise ValueError(
-            f"Timezone mismatch between ambulance {amb.id}.available_at ({a_dt!r}) "
-            f"and incident {incident.id}.reported_at ({i_dt!r})"
-        )
-    delta_min = (a_dt - i_dt).total_seconds() / 60.0
+    delta_min = (_as_utc(amb.available_at) - _as_utc(incident.reported_at)).total_seconds() / 60.0
     return round(max(0.0, delta_min), 2)
 
 
@@ -711,7 +709,9 @@ def _assemble_assignments(
         existing = data.existing_by_victim.get(victim.id)
         remaining_eta = (
             existing.eta_hospital_remaining_min
-            if existing is not None and existing.status == AssignmentStatus.EN_ROUTE_HOSPITAL
+            if existing is not None
+            and existing.status == AssignmentStatus.EN_ROUTE_HOSPITAL
+            and existing.hospital_id == hosp.id
             else None
         )
         results_by_victim[victim.id] = Assignment(
@@ -1044,7 +1044,11 @@ def _solve_cp_sat_once(
 
     status_label = "CP-SAT optimal" if status == cp_model.OPTIMAL else "CP-SAT feasible"
     chosen: dict[str, tuple[Ambulance, Hospital, float, float, float, int, AssignmentStatus]] = {}
-    for victim in data.pending_victims:
+    # Process locked assignments before free victims so drop-off/return time is reserved first.
+    ordered_pending = [v for v in data.pending_victims if v.id in data.locked_by_victim] + [
+        v for v in data.pending_victims if v.id not in data.locked_by_victim
+    ]
+    for victim in ordered_pending:
         chosen_h = next(
             h for h in data.pool_by_victim[victim.id] if solver.Value(hosp_var[(victim.id, h.id)]) == 1
         )
@@ -1132,7 +1136,11 @@ def _greedy_fallback(
             amb_at_scene[amb.id] = False
 
     chosen: dict[str, tuple[Ambulance, Hospital, float, float, float, int, AssignmentStatus]] = {}
-    for victim in data.pending_victims:
+    # Process locked assignments before free victims so drop-off/return time is reserved first.
+    ordered_pending = [v for v in data.pending_victims if v.id in data.locked_by_victim] + [
+        v for v in data.pending_victims if v.id not in data.locked_by_victim
+    ]
+    for victim in ordered_pending:
         lock = data.locked_by_victim.get(victim.id)
         if lock is not None:
             amb = data.ambulance_by_id[lock.ambulance_id]

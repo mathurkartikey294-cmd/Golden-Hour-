@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, WS_URL } from "@/lib/api";
+import { ApiError, api, WS_URL } from "@/lib/api";
 import {
   INJURY_TAG_OPTIONS,
   MOCK_AMBULANCES,
@@ -190,6 +190,7 @@ export default function CrewPage() {
   const [busy, setBusy] = useState(false);
 
   const selectedIncidentIdRef = useRef<string>("");
+  const reqSeqRef = useRef(0);
   const incidentRef = useRef<Incident | null>(null);
   incidentRef.current = incident;
 
@@ -205,12 +206,14 @@ export default function CrewPage() {
   const [injuryTags, setInjuryTags] = useState<string[]>([]);
 
   const loadData = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     try {
       const [ambList, hospList, incList] = await Promise.all([
         api.getAmbulances(),
         api.getHospitals(),
         api.getIncidents(),
       ]);
+      if (seq !== reqSeqRef.current) return;
       setAmbulances(ambList);
       setSelectedAmbId((prev) =>
         ambList.some((a) => a.id === prev) ? prev : ambList[0]?.id ?? "",
@@ -225,6 +228,7 @@ export default function CrewPage() {
           incList[0];
         selectedIncidentIdRef.current = target.id;
         const bundle = await api.getIncident(target.id);
+        if (seq !== reqSeqRef.current) return;
         setIncident(bundle.incident);
         setAssignments(bundle.assignments);
       } else {
@@ -234,7 +238,12 @@ export default function CrewPage() {
         setAssignments([]);
       }
       setMode("live");
-    } catch {
+    } catch (err) {
+      if (seq !== reqSeqRef.current) return;
+      if (err instanceof ApiError) {
+        setMessage(err.status === 401 ? "Sign-in required (AUTH_ENABLED=true)." : err.message);
+        return;
+      }
       setAmbulances(MOCK_AMBULANCES);
       setSelectedAmbId((prev) =>
         MOCK_AMBULANCES.some((a) => a.id === prev) ? prev : MOCK_AMBULANCES[0].id,
@@ -250,16 +259,43 @@ export default function CrewPage() {
 
   useEffect(() => {
     void loadData();
+    let closed = false;
     let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(WS_URL);
-      ws.onmessage = () => {
-        void loadData();
-      };
-    } catch {
-      // Mock fallback stays usable offline.
-    }
+    let reconnectTimer: number | null = null;
+    let debounceTimer: number | null = null;
+    let retryMs = 1500;
+    const connect = () => {
+      if (closed) return;
+      try {
+        ws = new WebSocket(WS_URL);
+        ws.onopen = () => {
+          retryMs = 1500;
+        };
+        ws.onmessage = (evt) => {
+          try {
+            const parsed = JSON.parse(String(evt.data)) as { type?: string };
+            if (parsed.type === "CONNECTED") return;
+          } catch {
+            // Refresh anyway.
+          }
+          if (debounceTimer) window.clearTimeout(debounceTimer);
+          debounceTimer = window.setTimeout(() => void loadData(), 200);
+        };
+        ws.onclose = () => {
+          if (!closed) {
+            reconnectTimer = window.setTimeout(connect, retryMs);
+            retryMs = Math.min(10000, retryMs * 2);
+          }
+        };
+      } catch {
+        // Mock fallback stays usable offline.
+      }
+    };
+    connect();
     return () => {
+      closed = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (debounceTimer) window.clearTimeout(debounceTimer);
       ws?.close();
     };
   }, [loadData]);
@@ -344,13 +380,20 @@ export default function CrewPage() {
             }
           : prev,
       );
-      setAssignments(res.assignments);
+      if (res.incident_id === selectedIncidentIdRef.current) {
+        setAssignments(res.assignments);
+      }
       setMessage(
         `PARAMEDIC START saved: ${res.victim.id} -> ${res.victim.priority}` +
-          `${res.victim.unstable ? " (UNSTABLE)" : ""}. Rerouted: ${res.rerouted_victims.length}.`,
+          `${res.victim.unstable ? " (UNSTABLE)" : ""}` +
+          `${res.victim.priority === "BLACK" ? " — unassigned (no transport)." : `. Rerouted: ${res.rerouted_victims.length}.`}`,
       );
       setMode("live");
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setMessage(`Triage save rejected: ${err.message}`);
+        return;
+      }
       const preview = previewParamedicStart(req);
       setIncident((prev) =>
         prev
@@ -372,6 +415,9 @@ export default function CrewPage() {
             }
           : prev,
       );
+      if (preview.priority === "BLACK") {
+        setAssignments((prev) => prev.filter((a) => a.victim_id !== victim.id));
+      }
       setMessage(
         `MOCK MODE: paramedic START preview set ${victim.id} -> ${preview.priority} (provisional=false).`,
       );
@@ -418,7 +464,11 @@ export default function CrewPage() {
           `${willLock ? " (ROUTE LOCKED <5m to gate)" : ""}.`,
       );
       setMode("live");
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setMessage(`Status update rejected: ${err.message}`);
+        return;
+      }
       setAssignments((prev) =>
         prev.map((a) =>
           a.victim_id === assignment.victim_id
@@ -444,6 +494,10 @@ export default function CrewPage() {
   const applyPreset = (preset: (typeof QUICK_EMT_PRESETS)[number]) => {
     setCanWalk(preset.canWalk);
     setBreathingAfterAirway(preset.breathingAfterAirway);
+    // Clear hidden detailed vitals so stale RED flags inside <details> never override the preset.
+    setRespRate("");
+    setRadialPulse(null);
+    setCapRefillGt2(null);
     setObeysCommands(preset.obeysCommands);
     setAirwayCompromised(preset.airwayCompromised);
     setUncontrolledBleeding(preset.uncontrolledBleeding);

@@ -113,17 +113,18 @@ export default function ReplayPage() {
 
   useEffect(() => {
     if (!playing || !replay || replay.steps.length === 0) return;
-    const timer = window.setInterval(() => {
-      setStepIdx((prev) => {
-        if (prev + 1 >= replay.steps.length) {
-          setPlaying(false);
-          return prev;
-        }
-        return prev + 1;
-      });
+    if (stepIdx + 1 >= replay.steps.length) {
+      setPlaying(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setStepIdx((prev) => Math.min(replay.steps.length - 1, prev + 1));
     }, 900);
-    return () => window.clearInterval(timer);
-  }, [playing, replay]);
+    return () => window.clearTimeout(timer);
+  }, [playing, replay, stepIdx]);
+
+  const fmtNum = (val: unknown, digits = 2): string =>
+    typeof val === "number" && Number.isFinite(val) ? val.toFixed(digits) : "—";
 
   const currentStep = replay && replay.steps.length > 0 ? replay.steps[stepIdx] : null;
   const stateAtStep = useMemo(() => {
@@ -176,22 +177,31 @@ export default function ReplayPage() {
         <div className="row-between">
           <h2 className="section-title">Incident Event Replay Scrubber</h2>
           {incidents.length > 0 && (
-            <select
-              className="select"
-              style={{ width: "auto", minWidth: "220px" }}
-              value={selectedId}
-              aria-label="Select incident to replay"
-              onChange={(e) => {
-                setSelectedId(e.target.value);
-                void loadReplay(e.target.value);
-              }}
-            >
-              {incidents.map((inc) => (
-                <option key={inc.id} value={inc.id}>
-                  {inc.id} ({inc.victim_count} victims · {inc.status})
-                </option>
-              ))}
-            </select>
+            <div className="row">
+              <select
+                className="select"
+                style={{ width: "auto", minWidth: "220px" }}
+                value={selectedId}
+                aria-label="Select incident to replay"
+                onChange={(e) => {
+                  setSelectedId(e.target.value);
+                  void loadReplay(e.target.value);
+                }}
+              >
+                {incidents.map((inc) => (
+                  <option key={inc.id} value={inc.id}>
+                    {inc.id} ({inc.victim_count} victims · {inc.status})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void loadReplay(selectedId)}
+              >
+                Refresh
+              </button>
+            </div>
           )}
         </div>
 
@@ -318,6 +328,29 @@ export default function ReplayPage() {
                       </span>
                     </div>
                   )}
+                  {Object.keys(stateAtStep.hospitalStatuses).length > 0 && (
+                    <div className="row" style={{ marginTop: "8px" }}>
+                      {Object.entries(stateAtStep.hospitalStatuses).map(([hid, st]) => (
+                        <span
+                          key={hid}
+                          className={`badge ${
+                            st === "ACCEPT"
+                              ? "badge-green"
+                              : st === "DIVERT"
+                                ? "badge-amber"
+                                : "badge-red"
+                          }`}
+                        >
+                          {hid}: {st}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {stateAtStep.lastPlanReason && (
+                    <div className="muted" style={{ marginTop: "6px" }}>
+                      Last plan reason: <strong>{stateAtStep.lastPlanReason}</strong>
+                    </div>
+                  )}
                   {Object.keys(stateAtStep.victimPriorities).length > 0 && (
                     <div className="row" style={{ marginTop: "8px" }}>
                       {Object.entries(stateAtStep.victimPriorities).map(([vid, prio]) => (
@@ -411,9 +444,9 @@ export default function ReplayPage() {
                       <td>
                         <strong>{solverLabel(row.solver)}</strong>
                       </td>
-                      <td>{row.mean_planned_unweighted_avg_min.toFixed(2)}</td>
-                      <td>{row.mean_planned_worst_victim_min.toFixed(2)}</td>
-                      <td>{row.runtime_mean_ms.toFixed(2)}</td>
+                      <td>{fmtNum(row.mean_planned_unweighted_avg_min)}</td>
+                      <td>{fmtNum(row.mean_planned_worst_victim_min)}</td>
+                      <td>{fmtNum(row.runtime_mean_ms)}</td>
                       <td>{row.total_divert_violations}</td>
                       <td>{row.total_als_preferred_missed}</td>
                     </tr>
@@ -458,7 +491,7 @@ export default function ReplayPage() {
                       {m.assigned_count} / {m.total_victims}
                     </td>
                     <td>{m.unassigned}</td>
-                    <td>{Number(m.wall_total_ms).toFixed(0)}</td>
+                    <td>{fmtNum(m.wall_total_ms, 0)}</td>
                   </tr>
                 ))}
               </tbody>

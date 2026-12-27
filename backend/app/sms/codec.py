@@ -190,8 +190,39 @@ def encode_intake_report(report: IntakeReport) -> bytes:
     lng_e5 = round(report.lng * _COORD_SCALE)
     conf_pct = max(0, min(100, round(report.confidence * 100)))
 
-    primary_obs = report.observations[0] if report.observations else None
-    all_tags = [tag for obs in report.observations for tag in obs.injury_tags]
+    # Aggregate vitals conservatively across ALL observations so a walking V1 never hides V2's danger flags.
+    obs_list = report.observations
+    if obs_list:
+        def _agg_danger(attr: str) -> bool | None:
+            vals = [getattr(o, attr) for o in obs_list]
+            if any(v is True for v in vals):
+                return True
+            if vals and all(v is False for v in vals):
+                return False
+            return None
+
+        cw_vals = [o.can_walk for o in obs_list]
+        if any(v is False for v in cw_vals):
+            agg_can_walk: bool | None = False
+        elif cw_vals and all(v is True for v in cw_vals):
+            agg_can_walk = True
+        else:
+            agg_can_walk = None
+
+        from contracts.schemas import VictimObservation as _VO
+
+        primary_obs: _VO | None = _VO(
+            label="V1",
+            can_walk=agg_can_walk,
+            unresponsive=_agg_danger("unresponsive"),
+            abnormal_breathing=_agg_danger("abnormal_breathing"),
+            heavy_bleeding=_agg_danger("heavy_bleeding"),
+            airway_compromised=_agg_danger("airway_compromised"),
+            uncontrolled_bleeding=_agg_danger("uncontrolled_bleeding"),
+        )
+    else:
+        primary_obs = None
+    all_tags = [tag for obs in obs_list for tag in obs.injury_tags]
     inj_mask = _encode_bitmask(all_tags, INJURY_TAGS)
     haz_mask = _encode_bitmask(report.hazards, HAZARD_TAGS)
     flags = _pack_flags(primary_obs, report.direction)
@@ -270,8 +301,13 @@ def encode_intake_ascii(report: IntakeReport) -> str:
 
 
 def decode_intake_ascii(text: str) -> IntakeReport:
-    """Decode a URL-safe Base64 ASCII SMS payload into `IntakeReport`."""
-    raw = base64.urlsafe_b64decode(text.encode("ascii"))
+    """Decode a strict URL-safe Base64 ASCII SMS payload (<50 bytes) into `IntakeReport`."""
+    if not isinstance(text, str) or len(text.encode("ascii", errors="replace")) >= MAX_SMS_BYTES:
+        raise ValueError(f"ASCII SMS payload must be strictly < {MAX_SMS_BYTES} bytes.")
+    try:
+        raw = base64.b64decode(text.encode("ascii"), altchars=b"-_", validate=True)
+    except Exception as exc:
+        raise ValueError("ASCII SMS payload is not valid URL-safe Base64.") from exc
     return decode_intake_report(raw)
 
 
@@ -315,6 +351,8 @@ def decode_hospital_response(payload: bytes) -> tuple[str, str, HospitalRespondA
     action = _CODE_TO_ACTION.get(action_code)
     if action is None:
         raise ValueError(f"Unknown hospital action code: {action_code}")
+    if not (1 <= h_len <= 20) or not (1 <= i_len <= 20):
+        raise ValueError("Hospital response SMS IDs must be 1..20 bytes.")
     if len(body) != 5 + h_len + i_len:
         raise ValueError("Hospital response SMS length mismatch.")
     hospital_id = body[5 : 5 + h_len].decode("ascii")
@@ -348,9 +386,9 @@ class SimulatedSmsGateway:
         self._corrupt_next = True
 
     def send_raw(self, *, sender: str, recipient: str, payload: bytes) -> SmsDeliveryRecord:
-        if len(payload) >= self.max_bytes:
+        if len(payload) < 4 or len(payload) >= self.max_bytes:
             raise ValueError(
-                f"SMS rejected: payload {len(payload)} bytes must be strictly < {self.max_bytes}."
+                f"SMS rejected: payload {len(payload)} bytes must be strictly < {self.max_bytes} (min 4 bytes)."
             )
         if self._drop_next:
             self._drop_next = False
@@ -390,7 +428,10 @@ class SimulatedSmsGateway:
         if not self._queue:
             return None
         rec = self._queue.popleft()
-        msg_type = rec.payload[1]
+        body = _verify_and_strip_crc(rec.payload)
+        if len(body) < 2:
+            raise ValueError("Truncated SMS frame.")
+        msg_type = body[1]
         if msg_type == MSG_TYPE_INTAKE:
             return {"kind": "intake", "sender": rec.sender, "data": decode_intake_report(rec.payload)}
         if msg_type == MSG_TYPE_HOSPITAL_RESPOND:

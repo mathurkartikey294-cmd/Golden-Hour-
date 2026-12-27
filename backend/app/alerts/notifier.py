@@ -20,7 +20,7 @@ from contracts.schemas import Incident, LiveEvent, Priority
 _BLOOD_INJURY_TAGS = frozenset({"severe_bleeding"})
 _FIRE_HAZARDS = frozenset({"fire", "smoke", "fuel_leak", "trapped"})
 _POLICE_HAZARDS = frozenset({"vehicle_collision", "rollover", "traffic_congestion", "fuel_leak"})
-_AADHAAR_OR_PHONE_RE = re.compile(r"\b\d{10,12}\b")
+_AADHAAR_OR_PHONE_RE = re.compile(r"\d{10,12}")
 
 AlertSendFn = Callable[[str, str], Awaitable[Any]]
 
@@ -30,7 +30,8 @@ def _norm_set(values: Sequence[str]) -> set[str]:
 
 
 def _assert_zero_pii(text: str) -> None:
-    if _AADHAAR_OR_PHONE_RE.search(text):
+    compact = re.sub(r"[\s\-]+", "", text)
+    if _AADHAAR_OR_PHONE_RE.search(compact):
         raise ValueError("Refusing to emit alert containing potential phone/Aadhaar digits.")
 
 
@@ -49,7 +50,7 @@ class AgencyAlert:
             "agency": self.agency,
             "incident_id": self.incident_id,
             "rule_triggered": self.rule_triggered,
-            "target_chat_id": self.target_chat_id,
+            "configured": bool(self.target_chat_id),
             "message": self.message,
             "dispatched": self.dispatched,
             "mode": self.mode,
@@ -154,18 +155,32 @@ class MultiAgencyNotifier:
         alerts: list[AgencyAlert] = []
         for agency, rule, chat_id, msg in self.evaluate(incident):
             if chat_id and self._send_fn is not None:
-                await self._send_fn(chat_id, msg)
-                alerts.append(
-                    AgencyAlert(
-                        agency=agency,
-                        incident_id=incident.id,
-                        rule_triggered=rule,
-                        target_chat_id=chat_id,
-                        message=msg,
-                        dispatched=True,
-                        mode="sent_test_chat",
+                try:
+                    await self._send_fn(chat_id, msg)
+                    alerts.append(
+                        AgencyAlert(
+                            agency=agency,
+                            incident_id=incident.id,
+                            rule_triggered=rule,
+                            target_chat_id=chat_id,
+                            message=msg,
+                            dispatched=True,
+                            mode="sent_test_chat",
+                        )
                     )
-                )
+                except Exception:
+                    # Isolate per-agency failure so Blood Bank outage never blocks Fire/Police.
+                    alerts.append(
+                        AgencyAlert(
+                            agency=agency,
+                            incident_id=incident.id,
+                            rule_triggered=rule,
+                            target_chat_id=chat_id,
+                            message=msg,
+                            dispatched=False,
+                            mode="send_failed",
+                        )
+                    )
             else:
                 alerts.append(
                     AgencyAlert(

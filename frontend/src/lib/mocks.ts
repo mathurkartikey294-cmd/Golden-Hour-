@@ -139,6 +139,7 @@ export const MOCK_HOSPITALS: Hospital[] = [
     ct_available: false,
     designated: true,
     status: "DIVERT",
+    er_load: "RED",
     updated_at: "2026-12-26T17:10:00Z",
     simulated: true,
     source_url: null,
@@ -201,7 +202,7 @@ export const MOCK_INCIDENT: Incident = {
   lat: 28.7495,
   lng: 77.1525,
   reported_at: "2026-12-26T17:12:00Z",
-  victim_count: 6,
+  victim_count: 5,
   victims: [
     {
       id: "MCI-104-V1",

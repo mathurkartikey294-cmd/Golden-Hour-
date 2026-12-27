@@ -32,16 +32,25 @@ def build_live_event(
 
 
 class LiveConnectionManager:
-    """Manages active `WS /live` clients and safely drops disconnected sockets."""
+    """Manages active `WS /live` clients with cap and per-client send timeout."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_connections: int = 100, send_timeout_sec: float = 1.5) -> None:
         self._connections: set[WebSocket] = set()
         self._lock = asyncio.Lock()
+        self.max_connections = max_connections
+        self.send_timeout_sec = send_timeout_sec
 
-    async def connect(self, websocket: WebSocket) -> None:
+    async def connect(self, websocket: WebSocket) -> bool:
+        async with self._lock:
+            if len(self._connections) >= self.max_connections:
+                return False
         await websocket.accept()
         async with self._lock:
+            if len(self._connections) >= self.max_connections:
+                await websocket.close(code=1013)
+                return False
             self._connections.add(websocket)
+            return True
 
     async def disconnect(self, websocket: WebSocket) -> None:
         async with self._lock:
@@ -59,7 +68,7 @@ class LiveConnectionManager:
         stale: list[WebSocket] = []
         for ws in targets:
             try:
-                await ws.send_json(message)
+                await asyncio.wait_for(ws.send_json(message), timeout=self.send_timeout_sec)
             except Exception:
                 stale.append(ws)
 

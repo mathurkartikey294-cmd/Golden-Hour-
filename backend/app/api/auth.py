@@ -205,9 +205,17 @@ class AuthManager:
         if not hmac.compare_digest(encoded_sig, expected_sig):
             raise ValueError("Invalid bearer token signature.")
 
+        hdr = json.loads(_b64u_decode(encoded_header).decode("utf-8"))
+        if not isinstance(hdr, dict) or hdr.get("alg") != "HS256":
+            raise ValueError("Unsupported bearer token algorithm.")
         payload = json.loads(_b64u_decode(encoded_payload).decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("Malformed bearer token payload.")
+        exp_raw = payload.get("exp", 0)
+        if isinstance(exp_raw, bool) or not isinstance(exp_raw, (int, float)):
+            raise ValueError("Malformed bearer token expiry.")
         now = int(time.time() if now_sec is None else now_sec)
-        if int(payload.get("exp", 0)) <= now:
+        if int(exp_raw) <= now:
             raise ValueError("Bearer token expired.")
 
         return AuthPrincipal(
@@ -234,24 +242,32 @@ def extract_principal_from_request(auth: AuthManager, request: Request) -> AuthP
     token = header[len("Bearer ") :].strip()
     try:
         return auth.verify_token(token)
-    except (ValueError, KeyError) as exc:
+    except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid or expired token: {exc}",
+            detail="Invalid or expired token.",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
 
 class SlidingWindowRateLimiter:
-    """Thread-safe per-key sliding-window rate limiter (e.g. public `/intake`)."""
+    """Thread-safe per-key sliding-window rate limiter with bounded memory eviction."""
 
-    def __init__(self, *, max_requests: int = 30, window_sec: float = 60.0) -> None:
+    def __init__(
+        self,
+        *,
+        max_requests: int = 30,
+        window_sec: float = 60.0,
+        max_keys: int = 10_000,
+    ) -> None:
         if max_requests <= 0 or window_sec <= 0:
             raise ValueError("max_requests and window_sec must be positive.")
         self.max_requests = max_requests
         self.window_sec = window_sec
+        self.max_keys = max_keys
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
+        self._ops = 0
 
     @classmethod
     def from_env(cls) -> SlidingWindowRateLimiter:
@@ -260,11 +276,22 @@ class SlidingWindowRateLimiter:
             window_sec=60.0,
         )
 
+    def _evict_expired(self, cutoff: float) -> None:
+        stale = [k for k, q in self._hits.items() if not q or q[-1] <= cutoff]
+        for k in stale:
+            self._hits.pop(k, None)
+
     def check(self, key: str, *, now: float | None = None) -> tuple[bool, int]:
         """Return `(allowed, retry_after_sec)` for the given client key."""
         ts = time.monotonic() if now is None else now
         cutoff = ts - self.window_sec
         with self._lock:
+            self._ops += 1
+            if self._ops % 128 == 0 or len(self._hits) >= self.max_keys:
+                self._evict_expired(cutoff)
+            if key not in self._hits and len(self._hits) >= self.max_keys:
+                # Reject new churned keys conservatively instead of allowing unbounded RAM growth.
+                return False, max(1, int(self.window_sec))
             bucket = self._hits[key]
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()

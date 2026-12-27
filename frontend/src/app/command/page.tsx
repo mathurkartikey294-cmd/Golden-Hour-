@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, WS_URL } from "@/lib/api";
+import { ApiError, api, WS_URL } from "@/lib/api";
 import {
   MOCK_AMBULANCES,
   MOCK_ASSIGNMENTS,
@@ -57,21 +57,25 @@ export default function CommandPage() {
   const [hazardMsg, setHazardMsg] = useState<string | null>(null);
 
   const selectedIncidentIdRef = useRef<string>("");
+  const reqSeqRef = useRef(0);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshAll = useCallback(async (preferredIncidentId?: string) => {
+    const seq = ++reqSeqRef.current;
     try {
       const [incList, hospList, ambList] = await Promise.all([
         api.getIncidents(),
         api.getHospitals(),
         api.getAmbulances(),
       ]);
+      if (seq !== reqSeqRef.current) return;
       setHospitals(hospList);
       setAmbulances(ambList);
       try {
         const auditRes = await api.getOverrideAudit();
-        setAudit(auditRes);
+        if (seq === reqSeqRef.current) setAudit(auditRes);
       } catch {
-        setAudit(null);
+        if (seq === reqSeqRef.current) setAudit(null);
       }
       if (incList.length > 0) {
         setIncidents(incList);
@@ -82,6 +86,7 @@ export default function CommandPage() {
           incList[0];
         selectedIncidentIdRef.current = target.id;
         const bundle = await api.getIncident(target.id);
+        if (seq !== reqSeqRef.current) return;
         setIncident(bundle.incident);
         setAssignments(bundle.assignments);
       } else {
@@ -92,7 +97,14 @@ export default function CommandPage() {
         setLastEvent("No incidents yet");
       }
       setDataSource("live");
-    } catch {
+    } catch (err) {
+      if (seq !== reqSeqRef.current) return;
+      if (err instanceof ApiError) {
+        setLastEvent(
+          err.status === 401 ? "Sign-in required (AUTH_ENABLED=true)." : err.message,
+        );
+        return;
+      }
       selectedIncidentIdRef.current = MOCK_INCIDENT.id;
       setIncidents([MOCK_INCIDENT]);
       setIncident(MOCK_INCIDENT);
@@ -112,39 +124,61 @@ export default function CommandPage() {
   useEffect(() => {
     let closed = false;
     let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(WS_URL);
-      ws.onopen = () => {
-        if (!closed) setWsStatus("connected");
-      };
-      ws.onclose = () => {
-        if (!closed) setWsStatus("disconnected");
-      };
-      ws.onerror = () => {
-        if (!closed) setWsStatus("disconnected");
-      };
-      ws.onmessage = (evt) => {
-        try {
-          const parsed = JSON.parse(String(evt.data)) as LiveEvent;
-          setLastEvent(`${parsed.type} (${parsed.incident_id ?? "system"})`);
-          if (parsed.type !== "CONNECTED") {
-            void refreshAll(selectedIncidentIdRef.current);
+    let reconnectTimer: number | null = null;
+    let debounceTimer: number | null = null;
+    let retryMs = 1500;
+    const connect = () => {
+      if (closed) return;
+      try {
+        ws = new WebSocket(WS_URL);
+        ws.onopen = () => {
+          retryMs = 1500;
+          if (!closed) setWsStatus("connected");
+        };
+        ws.onclose = () => {
+          if (!closed) {
+            setWsStatus("disconnected");
+            reconnectTimer = window.setTimeout(connect, retryMs);
+            retryMs = Math.min(10000, retryMs * 2);
           }
-        } catch {
-          // Ignore malformed frame safely.
-        }
-      };
-    } catch {
-      setWsStatus("disconnected");
-    }
+        };
+        ws.onerror = () => {
+          if (!closed) setWsStatus("disconnected");
+        };
+        ws.onmessage = (evt) => {
+          try {
+            const parsed = JSON.parse(String(evt.data)) as LiveEvent;
+            setLastEvent(`${parsed.type} (${parsed.incident_id ?? "system"})`);
+            if (parsed.type !== "CONNECTED") {
+              if (debounceTimer) window.clearTimeout(debounceTimer);
+              debounceTimer = window.setTimeout(
+                () => void refreshAll(selectedIncidentIdRef.current),
+                200,
+              );
+            }
+          } catch {
+            // Ignore malformed frame safely.
+          }
+        };
+      } catch {
+        setWsStatus("disconnected");
+      }
+    };
+    connect();
     return () => {
       closed = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (debounceTimer) window.clearTimeout(debounceTimer);
       ws?.close();
     };
   }, [refreshAll]);
 
   const handleSelectIncident = async (id: string) => {
     selectedIncidentIdRef.current = id;
+    setHazardResult(null);
+    setSelectedHazards([]);
+    setHazardMsg(null);
+    if (photoInputRef.current) photoInputRef.current.value = "";
     if (dataSource === "mock") {
       const found = incidents.find((i) => i.id === id);
       if (found) setIncident(found);
@@ -152,10 +186,13 @@ export default function CommandPage() {
     }
     try {
       const bundle = await api.getIncident(id);
+      if (selectedIncidentIdRef.current !== id) return;
       setIncident(bundle.incident);
       setAssignments(bundle.assignments);
-    } catch {
-      // Keep current state visible.
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setLastEvent(`Could not load ${id}: ${err.message}`);
+      }
     }
   };
 
@@ -168,8 +205,12 @@ export default function CommandPage() {
       setAssignments(res.assignments);
       setLastEvent(`PLAN_UPDATED (rerouted: ${res.rerouted_victims.length})`);
       setDataSource("live");
-    } catch {
-      setLastEvent("Backend unreachable — showing simulated mock plan");
+    } catch (err) {
+      setLastEvent(
+        err instanceof ApiError
+          ? `Re-optimize failed: ${err.message}`
+          : "Backend unreachable — could not re-optimize",
+      );
     } finally {
       setBusy(false);
     }
@@ -187,10 +228,14 @@ export default function CommandPage() {
     : 0;
   const unknownHospitals = hospitals.filter((h) => h.status === "UNKNOWN").length;
   const freeBaysTotal = hospitals.reduce(
-    (sum, h) => sum + (h.status === "DIVERT" ? 0 : h.free_resus_bays),
+    (sum, h) =>
+      sum + (h.status === "DIVERT" || h.status === "UNKNOWN" ? 0 : h.free_resus_bays),
     0,
   );
   const routeLockedCount = assignments.filter((a) => a.route_locked).length;
+  const blackVictims = incident
+    ? incident.victims.filter((v) => v.priority === "BLACK")
+    : [];
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -201,6 +246,10 @@ export default function CommandPage() {
       return;
     }
     const reader = new FileReader();
+    reader.onerror = () => {
+      setHazardMsg("Could not read image file — inspect and confirm manually.");
+      if (photoInputRef.current) photoInputRef.current.value = "";
+    };
     reader.onload = async () => {
       if (typeof reader.result !== "string") return;
       setHazardBusy(true);
@@ -209,12 +258,17 @@ export default function CommandPage() {
         const res = await api.analyzePhotoHazards(reader.result);
         setHazardResult(res);
         setSelectedHazards(res.hazards.map((h) => h.hazard));
-      } catch {
+      } catch (err) {
         setHazardResult(null);
         setSelectedHazards([]);
-        setHazardMsg("Photo hazard service unreachable — inspect and confirm manually.");
+        setHazardMsg(
+          err instanceof ApiError
+            ? `Photo check failed: ${err.message}`
+            : "Photo hazard service unreachable — inspect and confirm manually.",
+        );
       } finally {
         setHazardBusy(false);
+        if (photoInputRef.current) photoInputRef.current.value = "";
       }
     };
     reader.readAsDataURL(file);
@@ -227,11 +281,17 @@ export default function CommandPage() {
     try {
       const res = await api.confirmIncidentHazards(incident.id, selectedHazards);
       setIncident(res.incident);
+      const alertRule = (res as { fire_alert_rule?: string | null }).fire_alert_rule;
       setHazardMsg(
-        `Confirmed scene hazards on ${incident.id}: ${selectedHazards.join(", ")}.`,
+        `Confirmed scene hazards on ${incident.id}: ${selectedHazards.join(", ")}.` +
+          (alertRule ? ` Fire alert rule triggered (${alertRule}).` : ""),
       );
-    } catch {
-      setHazardMsg("Could not confirm hazards (check backend / dispatcher role).");
+    } catch (err) {
+      setHazardMsg(
+        err instanceof ApiError
+          ? `Could not confirm hazards: ${err.message}`
+          : "Could not confirm hazards (backend unreachable).",
+      );
     } finally {
       setHazardBusy(false);
     }
@@ -401,7 +461,7 @@ export default function CommandPage() {
                     </td>
                     <td>
                       <strong>{a.hospital_id}</strong>
-                      {a.call_hospital && (
+                      {(a.call_hospital || hosp?.status === "UNKNOWN") && (
                         <div>
                           <span className="badge badge-red pulse-badge">
                             CALL HOSPITAL
@@ -437,6 +497,13 @@ export default function CommandPage() {
             </tbody>
           </table>
         </div>
+        {blackVictims.length > 0 && (
+          <div className="alert alert-warn" style={{ marginTop: "10px" }}>
+            <strong>Unassigned / BLACK ({blackVictims.length}):</strong>{" "}
+            {blackVictims.map((v) => v.id).join(", ")} — no transport dispatched per adult
+            START triage (Hard Rule 4).
+          </div>
+        )}
       </div>
 
       <div className="card">
@@ -493,6 +560,7 @@ export default function CommandPage() {
         </p>
         <div className="row">
           <input
+            ref={photoInputRef}
             type="file"
             accept="image/jpeg,image/png,image/webp"
             aria-label="Upload crash scene photo for non-diagnostic hazard check"
@@ -535,7 +603,12 @@ export default function CommandPage() {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={hazardBusy || !incident || selectedHazards.length === 0}
+                disabled={
+                  hazardBusy ||
+                  dataSource !== "live" ||
+                  !incident ||
+                  selectedHazards.length === 0
+                }
                 onClick={() => void handleConfirmHazards()}
               >
                 Confirm Selected Hazards

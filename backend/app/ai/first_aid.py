@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Any, Sequence
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict
 
@@ -21,6 +23,7 @@ DEFAULT_FIRST_AID_PATH = Path(__file__).resolve().parents[3] / "data" / "first_a
 
 _NORMALIZE_RE = re.compile(r"[^a-z0-9]+")
 _CATALOG_CACHE: dict[tuple[Path, int], dict[str, Any]] = {}
+_CACHE_LOCK = threading.Lock()
 
 
 class FirstAidCard(BaseModel):
@@ -108,26 +111,34 @@ def load_first_aid_catalog(path: Path | str | None = None) -> dict[str, Any]:
     mtime_ns = resolved.stat().st_mtime_ns
     cache_key = (resolved, mtime_ns)
 
-    cached = _CATALOG_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
-    # Drop older cache entries for the same file path.
-    stale_keys = [k for k in _CATALOG_CACHE if k[0] == resolved]
-    for k in stale_keys:
-        _CATALOG_CACHE.pop(k, None)
+    with _CACHE_LOCK:
+        cached = _CATALOG_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
 
     raw = json.loads(resolved.read_text(encoding="utf-8"))
     validated = _validate_catalog(raw)
-    _CATALOG_CACHE[cache_key] = validated
+    with _CACHE_LOCK:
+        stale_keys = [k for k in _CATALOG_CACHE if k[0] == resolved]
+        for k in stale_keys:
+            _CATALOG_CACHE.pop(k, None)
+        _CATALOG_CACHE[cache_key] = validated
     return validated
+
+
+def _is_valid_http_url(url: str | None) -> bool:
+    if not url or not url.strip():
+        return False
+    parsed = urlparse(url.strip())
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
 def _is_placeholder_entry(entry: dict[str, Any]) -> bool:
     texts = [entry["title"], *entry["steps"], *entry["do_not"]]
-    has_placeholder = any(t.strip() == PLACEHOLDER_TEXT for t in texts)
-    missing_source = not (entry.get("source_url") and entry["source_url"].strip())
-    return has_placeholder or missing_source
+    has_placeholder = any(PLACEHOLDER_TEXT in t for t in texts)
+    missing_source = not _is_valid_http_url(entry.get("source_url"))
+    empty_guidance = not entry["steps"]
+    return has_placeholder or missing_source or empty_guidance
 
 
 def _build_card(

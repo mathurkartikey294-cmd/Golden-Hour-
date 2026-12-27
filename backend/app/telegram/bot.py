@@ -243,6 +243,7 @@ class HospitalPingWatchdog:
         if self.timeout_sec <= 0:
             raise ValueError("timeout_sec must be positive.")
         self._pending: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._generation: dict[tuple[str, str], int] = {}
         self._timed_out: set[tuple[str, str]] = set()
 
     def pending_keys(self) -> set[tuple[str, str]]:
@@ -254,21 +255,31 @@ class HospitalPingWatchdog:
         existing = self._pending.pop(key, None)
         if existing is not None and not existing.done():
             existing.cancel()
+        gen = self._generation.get(key, 0) + 1
+        self._generation[key] = gen
         self._timed_out.discard(key)
-        self._pending[key] = asyncio.create_task(self._watch(hospital_id, incident_id))
+        self._pending[key] = asyncio.create_task(self._watch(hospital_id, incident_id, gen))
 
-    async def _watch(self, hospital_id: str, incident_id: str) -> None:
+    async def _watch(self, hospital_id: str, incident_id: str, generation: int) -> None:
         key = (hospital_id, incident_id)
         try:
             await asyncio.sleep(self.timeout_sec)
         except asyncio.CancelledError:
             return
 
-        # Timer elapsed without a hospital tap -> mark UNKNOWN (never FULL) and re-plan.
+        # Guard against race where a response/reset arrived while timeout was running.
+        if self._generation.get(key) != generation:
+            return
         self._pending.pop(key, None)
+        if len(self._timed_out) > 1000:
+            self._timed_out.clear()
         self._timed_out.add(key)
         note = f"No response within {self.timeout_sec:g}s — call hospital"
-        await self._on_timeout(hospital_id, incident_id, note)
+        try:
+            await self._on_timeout(hospital_id, incident_id, note)
+        except Exception:
+            # Keep watchdog task from failing silently; callers rely on Rule 6 alerting.
+            pass
 
     async def send_hospital_ping(
         self,
@@ -312,6 +323,7 @@ class HospitalPingWatchdog:
     ) -> Any:
         """Cancel the silence watchdog and forward the hospital's response action."""
         key = (hospital_id, incident_id)
+        self._generation[key] = self._generation.get(key, 0) + 1
         task = self._pending.pop(key, None)
         if task is not None and not task.done():
             task.cancel()
@@ -372,16 +384,16 @@ def build_telegram_application(
                 if query.message is not None and getattr(query.message, "chat_id", None) is not None
                 else None
             )
-            if expected_chat is not None and actual_chat != expected_chat:
+            if expected_chat is None or actual_chat != expected_chat:
                 await query.edit_message_text(
-                    text="[SIMULATED] Unauthorized chat ignored (audited)."
+                    text="[SIMULATED] Unauthorized chat ignored."
                 )
                 return
             await watchdog.handle_response(
                 hospital_id,
                 incident_id,
                 action,
-                note=f"telegram_chat:{actual_chat or 'unknown'}",
+                note="telegram_button_tap",
             )
             await query.edit_message_text(
                 text=f"[SIMULATED] Recorded {action.value} for {hospital_id} ({incident_id}, audited)."

@@ -201,12 +201,22 @@ def triage_observation(victim_id: str, obs: VictimObservation) -> Victim:
 def apply_triage_update(existing: Victim, req: TriageUpdateRequest) -> Victim:
     """Merge non-None fields from `req` into `existing` and recompute triage.
 
+    Hard Rule 3 safeguard: once a victim has finalized `PARAMEDIC` triage, a
+    `BYSTANDER` update must never overwrite it back to provisional status.
+
     ADR-007 safeguard: when upgrading a `BYSTANDER` record to `PARAMEDIC` without
     an explicit `req.breathing_after_airway`, do NOT promote a bystander's
-    `breathing_after_airway=False` to `BLACK`. If `req.resp_rate` is also omitted,
-    keep breathing flagged as `abnormal_breathing=True` (`RED`) so a partial
-    update neither declares `BLACK` without confirmation nor drops the warning.
+    `breathing_after_airway=False` to `BLACK`. Likewise, if a paramedic later
+    supplies positive life signs (`resp_rate > 0` or `obeys_commands is True`)
+    without restating `breathing_after_airway=False`, clear the stale `False`
+    so a living patient never stays stuck as `BLACK`.
     """
+    if (
+        existing.triage_source == TriageSource.PARAMEDIC
+        and req.triage_source == TriageSource.BYSTANDER
+    ):
+        return existing
+
     tags = list(req.injury_tags) if req.injury_tags is not None else list(existing.injury_tags)
     resp_rate = req.resp_rate if req.resp_rate is not None else existing.resp_rate
 
@@ -214,12 +224,16 @@ def apply_triage_update(existing: Victim, req: TriageUpdateRequest) -> Victim:
     if req.breathing_after_airway is not None:
         breathing_after_airway = req.breathing_after_airway
     elif (
-        existing.triage_source == TriageSource.BYSTANDER
+        existing.breathing_after_airway is False
         and req.triage_source == TriageSource.PARAMEDIC
-        and existing.breathing_after_airway is False
+        and (
+            existing.triage_source == TriageSource.BYSTANDER
+            or (req.resp_rate is not None and req.resp_rate > 0)
+            or req.obeys_commands is True
+        )
     ):
         breathing_after_airway = None
-        if resp_rate is None:
+        if resp_rate is None and req.obeys_commands is not True:
             abnormal_breathing = True
     else:
         breathing_after_airway = existing.breathing_after_airway

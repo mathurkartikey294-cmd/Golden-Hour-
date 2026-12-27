@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, WS_URL } from "@/lib/api";
+import { ApiError, api, WS_URL } from "@/lib/api";
 import { MOCK_ASSIGNMENTS, MOCK_HOSPITALS, MOCK_INCIDENT } from "@/lib/mocks";
 import type {
   Assignment,
@@ -79,15 +79,44 @@ export default function HospitalPage() {
   const [hbNeuroMode, setHbNeuroMode] = useState<NeuroMode>("IN_HOUSE");
 
   const selectedIncidentIdRef = useRef<string>("");
+  const reqSeqRef = useRef(0);
   const audioEnabledRef = useRef(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
   audioEnabledRef.current = audioEnabled;
 
+  const playChime = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === "suspended") {
+        void ctx.resume();
+      }
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = 880;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.18);
+    } catch {
+      // Ignore autoplay restriction silently.
+    }
+  }, []);
+
   const loadData = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     try {
       const [hospList, incList] = await Promise.all([
         api.getHospitals(),
         api.getIncidents(),
       ]);
+      if (seq !== reqSeqRef.current) return;
       setHospitals(hospList);
       setSelectedId((prev) =>
         hospList.some((h) => h.id === prev) ? prev : hospList[0]?.id ?? "",
@@ -101,6 +130,7 @@ export default function HospitalPage() {
           incList[0];
         selectedIncidentIdRef.current = target.id;
         const bundle = await api.getIncident(target.id);
+        if (seq !== reqSeqRef.current) return;
         setIncident(bundle.incident);
         setAssignments(bundle.assignments);
       } else {
@@ -110,7 +140,12 @@ export default function HospitalPage() {
         setAssignments([]);
       }
       setMode("live");
-    } catch {
+    } catch (err) {
+      if (seq !== reqSeqRef.current) return;
+      if (err instanceof ApiError) {
+        setStatusMsg(err.status === 401 ? "Sign-in required (AUTH_ENABLED=true)." : err.message);
+        return;
+      }
       setHospitals(MOCK_HOSPITALS);
       setSelectedId((prev) =>
         MOCK_HOSPITALS.some((h) => h.id === prev) ? prev : MOCK_HOSPITALS[0].id,
@@ -125,26 +160,68 @@ export default function HospitalPage() {
 
   useEffect(() => {
     void loadData();
+    let closed = false;
     let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(WS_URL);
-      ws.onmessage = () => {
-        if (audioEnabledRef.current) {
-          playAlertChime();
-        }
-        void loadData();
-      };
-    } catch {
-      // Offline mock mode stays usable.
-    }
-    return () => {
-      ws?.close();
+    let reconnectTimer: number | null = null;
+    let debounceTimer: number | null = null;
+    let retryMs = 1500;
+
+    const connect = () => {
+      if (closed) return;
+      try {
+        ws = new WebSocket(WS_URL);
+        ws.onopen = () => {
+          retryMs = 1500;
+        };
+        ws.onmessage = (evt) => {
+          try {
+            const parsed = JSON.parse(String(evt.data)) as { type?: string };
+            if (parsed.type === "CONNECTED") return;
+          } catch {
+            // Fall through to refresh.
+          }
+          if (audioEnabledRef.current) {
+            playChime();
+          }
+          if (debounceTimer) window.clearTimeout(debounceTimer);
+          debounceTimer = window.setTimeout(() => void loadData(), 200);
+        };
+        ws.onclose = () => {
+          if (!closed) {
+            reconnectTimer = window.setTimeout(connect, retryMs);
+            retryMs = Math.min(10000, retryMs * 2);
+          }
+        };
+      } catch {
+        // Offline mock mode stays usable.
+      }
     };
-  }, [loadData]);
+    connect();
+    return () => {
+      closed = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      ws?.close();
+      if (audioCtxRef.current && audioCtxRef.current.state !== "closed") {
+        void audioCtxRef.current.close();
+      }
+    };
+  }, [loadData, playChime]);
 
   const hospital = hospitals.find((h) => h.id === selectedId) ?? hospitals[0] ?? null;
   const inbound = hospital ? assignments.filter((a) => a.hospital_id === hospital.id) : [];
   const victimById = new Map((incident?.victims ?? []).map((v) => [v.id, v]));
+
+  // Sync Shift Heartbeat dropdowns whenever selected hospital changes so Save never wipes active faults.
+  useEffect(() => {
+    if (!hospital) return;
+    setHbErLoad(hospital.er_load ?? (hospital.status === "DIVERT" ? "RED" : "GREEN"));
+    setHbCtAvailable(hospital.ct_available);
+    setHbNeuroMode(
+      hospital.neuro_mode ??
+        (hospital.capabilities.includes("neuro") ? "IN_HOUSE" : "UNAVAILABLE"),
+    );
+  }, [hospital?.id, hospital?.er_load, hospital?.ct_available, hospital?.neuro_mode, hospital?.status, hospital?.capabilities]);
 
   const handleSaveHeartbeat = async () => {
     if (!hospital) return;
@@ -165,7 +242,12 @@ export default function HospitalPage() {
         `Shift Heartbeat saved (audited) for ${hospital.id}: ER=${hbErLoad}, CT=${hbCtAvailable ? "ON" : "OFF"}, Neuro=${hbNeuroMode}.`,
       );
       setMode("live");
-    } catch {
+      void loadData();
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setStatusMsg(`Failed to save heartbeat: ${err.message}`);
+        return;
+      }
       setHospitals((prev) =>
         prev.map((h) =>
           h.id !== hospital.id
@@ -179,9 +261,7 @@ export default function HospitalPage() {
                 capabilities:
                   hbNeuroMode === "UNAVAILABLE"
                     ? h.capabilities.filter((c) => c !== "neuro")
-                    : h.capabilities.includes("neuro")
-                      ? h.capabilities
-                      : [...h.capabilities, "neuro"],
+                    : h.capabilities,
                 shift_updated_at: new Date().toISOString(),
               },
         ),
@@ -206,12 +286,18 @@ export default function HospitalPage() {
       setHospitals((prev) =>
         prev.map((h) => (h.id === res.hospital.id ? res.hospital : h)),
       );
-      setAssignments(res.assignments);
+      if (res.incident_id === selectedIncidentIdRef.current) {
+        setAssignments(res.assignments);
+      }
       setStatusMsg(
         `Sent ${action} for ${hospital.id} (rerouted: ${res.rerouted_victims.length}).`,
       );
       setMode("live");
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setStatusMsg(`Action rejected: ${err.message}`);
+        return;
+      }
       // Apply ADR-006 Option (b) preview locally in mock mode.
       setHospitals((prev) =>
         prev.map((h) => {
@@ -221,17 +307,19 @@ export default function HospitalPage() {
             return {
               ...h,
               status: "ACCEPT",
+              er_load: "GREEN",
               free_resus_bays: seed ? seed.free_resus_bays : h.free_resus_bays,
             };
           }
           if (action === "NO_BAY") {
-            return { ...h, status: "DIVERT", free_resus_bays: 0 };
+            return { ...h, status: "DIVERT", er_load: "RED", free_resus_bays: 0 };
           }
           if (action === "CT_DOWN") {
             return { ...h, ct_available: false };
           }
           return {
             ...h,
+            neuro_mode: "UNAVAILABLE",
             capabilities: h.capabilities.filter((c) => c !== "neuro"),
           };
         }),
@@ -495,7 +583,12 @@ export default function HospitalPage() {
                         {victim.priority}
                       </span>
                     )}
-                    {victim?.unstable && (
+                    {(a.call_hospital || hospital.status === "UNKNOWN") && (
+                  <div className="alert alert-danger" style={{ marginTop: "8px" }}>
+                    <strong>CALL HOSPITAL</strong> — status unverified (&gt;45s silence).
+                  </div>
+                )}
+                {victim?.unstable && (
                       <span className="badge badge-red">UNSTABLE</span>
                     )}
                   </div>
@@ -510,6 +603,11 @@ export default function HospitalPage() {
                     Required: {victim.required_capabilities.join(", ")}
                   </div>
                 ) : null}
+                {(a.call_hospital || hospital.status === "UNKNOWN") && (
+                  <div className="alert alert-danger" style={{ marginTop: "8px" }}>
+                    <strong>CALL HOSPITAL</strong> — status unverified (&gt;45s silence).
+                  </div>
+                )}
                 {victim?.unstable && (
                   <div className="alert alert-danger" style={{ marginTop: "8px" }}>
                     UNSTABLE victim — DIVERT is advisory only and never blocks arrival for

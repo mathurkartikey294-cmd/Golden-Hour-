@@ -63,13 +63,13 @@ class TextIntakeRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    text: str = ""
+    text: str = Field(default="", max_length=4000)
     lat: float = Field(..., ge=-90.0, le=90.0)
     lng: float = Field(..., ge=-180.0, le=180.0)
-    direction: str | None = None
+    direction: str | None = Field(default=None, max_length=32)
     victim_count: int | None = Field(default=None, ge=1, le=50)
-    injury_tags: list[str] = Field(default_factory=list)
-    hazards: list[str] = Field(default_factory=list)
+    injury_tags: list[str] = Field(default_factory=list, max_length=20)
+    hazards: list[str] = Field(default_factory=list, max_length=20)
     can_walk: bool | None = None
     unresponsive: bool | None = None
     abnormal_breathing: bool | None = None
@@ -250,10 +250,9 @@ def _require_roles(
         )
 
     if (
-        hospital_id is not None
-        and principal.role == Role.HOSPITAL
-        and principal.hospital_id is not None
-        and principal.hospital_id != hospital_id
+        principal.role == Role.HOSPITAL
+        and hospital_id is not None
+        and (not principal.hospital_id or principal.hospital_id != hospital_id)
     ):
         services.store.record_override_audit(
             hospital_id=hospital_id,
@@ -268,10 +267,9 @@ def _require_roles(
         )
 
     if (
-        ambulance_id is not None
-        and principal.role == Role.CREW
-        and principal.ambulance_id is not None
-        and principal.ambulance_id != ambulance_id
+        principal.role == Role.CREW
+        and ambulance_id is not None
+        and (not principal.ambulance_id or principal.ambulance_id != ambulance_id)
     ):
         services.store.record_override_audit(
             hospital_id="SYSTEM",
@@ -303,11 +301,12 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
         )
     principal = auth.authenticate(body.username, body.password)
     if principal is None:
+        safe_actor = "redacted" if any(ch.isdigit() for ch in body.username) and len(body.username) >= 8 else body.username[:64]
         services.store.record_override_audit(
             hospital_id="SYSTEM",
             action="AUTH_LOGIN_FAILED",
             incident_id=None,
-            actor_id=body.username,
+            actor_id=safe_actor,
             note=f"client={_client_key(request)}",
         )
         raise HTTPException(
@@ -991,9 +990,17 @@ async def update_victim_triage(
     request: Request,
 ) -> dict[str, Any]:
     services = _get_services(request)
-    _require_roles(request, services, {Role.CREW, Role.DISPATCHER})
+    principal = _require_roles(request, services, {Role.CREW, Role.DISPATCHER})
     try:
-        prev_victim, _ = services.store.get_victim(victim_id)
+        prev_victim, victim_inc_id = services.store.get_victim(victim_id)
+        if principal.role == Role.CREW:
+            inc_assignments = services.store.get_assignments(victim_inc_id)
+            assigned = next((a for a in inc_assignments if a.victim_id == victim_id), None)
+            if assigned is not None and assigned.ambulance_id != principal.ambulance_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Crew token cannot triage a victim assigned to another ambulance.",
+                )
         victim, incident = services.store.update_victim_triage(victim_id, body)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1257,10 +1264,16 @@ async def inject_chaos(body: ChaosRequest, request: Request) -> dict[str, Any]:
 @router.get("/first-aid")
 def get_first_aid_list(tags: str | None = None) -> dict[str, Any]:
     """Return supported tags and deduplicated verified cards from `data/first_aid.json`."""
-    tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
-    cards = get_first_aid_cards(tag_list) if tags is not None else []
+    if tags is not None and len(tags) > 500:
+        raise HTTPException(status_code=400, detail="tags query parameter exceeds 500 characters.")
+    tag_list = [t.strip() for t in tags.split(",") if t.strip()][:20] if tags else []
+    try:
+        cards = get_first_aid_cards(tag_list) if tags is not None else []
+        supported = list_supported_tags()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="First-aid catalog temporarily unavailable.") from exc
     return {
-        "supported_tags": list_supported_tags(),
+        "supported_tags": supported,
         "cards": [c.model_dump(mode="json") for c in cards],
     }
 
@@ -1268,7 +1281,12 @@ def get_first_aid_list(tags: str | None = None) -> dict[str, Any]:
 @router.get("/first-aid/{injury_tag}")
 def get_first_aid_by_tag(injury_tag: str) -> dict[str, Any]:
     """Return verbatim verified protocol card (or safe fallback) from `data/first_aid.json`."""
-    return get_first_aid_card(injury_tag).model_dump(mode="json")
+    if len(injury_tag) > 64:
+        raise HTTPException(status_code=400, detail="injury_tag too long.")
+    try:
+        return get_first_aid_card(injury_tag).model_dump(mode="json")
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="First-aid catalog temporarily unavailable.") from exc
 
 @router.get("/events")
 def list_events(
@@ -1321,12 +1339,13 @@ async def evaluate_incident_alerts(incident_id: str, request: Request) -> dict[s
 
 @router.post("/demo/reset")
 async def reset_demo(request: Request) -> dict[str, Any]:
-    """Reset runtime SQLite demo state back to clean seeds (blocked in production)."""
+    """Reset runtime SQLite demo state back to clean seeds (dev/test/local allowlist only)."""
     services = _get_services(request)
-    if os.getenv("APP_ENV", "development").strip().lower() == "production":
+    app_env = os.getenv("APP_ENV", "development").strip().lower()
+    if app_env not in {"development", "dev", "test", "local"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Demo reset is disabled when APP_ENV=production.",
+            detail="Demo reset is permitted only in development/dev/test/local environments.",
         )
     principal = _require_roles(request, services, {Role.DISPATCHER})
     counts = services.store.reset_demo_state(actor_id=principal.actor_id)
@@ -1345,7 +1364,22 @@ async def reset_demo(request: Request) -> dict[str, Any]:
 @router.websocket("/live")
 async def websocket_live(websocket: WebSocket) -> None:
     services: AppServices = websocket.app.state.services
-    await services.ws_manager.connect(websocket)
+    if services.auth is not None and services.auth.enabled:
+        auth_header = websocket.headers.get("authorization", "")
+        token = (
+            auth_header[len("Bearer ") :].strip()
+            if auth_header.startswith("Bearer ")
+            else websocket.query_params.get("token", "").strip()
+        )
+        try:
+            services.auth.verify_token(token)
+        except Exception:
+            await websocket.close(code=1008)
+            return
+    accepted = await services.ws_manager.connect(websocket)
+    if not accepted:
+        await websocket.close(code=1013)
+        return
     try:
         welcome = build_live_event(
             "CONNECTED",

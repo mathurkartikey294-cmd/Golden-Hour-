@@ -11,8 +11,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from datetime import datetime, timezone
 
 from contracts.schemas import Incident, IntakeReport
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 _EARTH_RADIUS_M = 6_371_000.0
 DEFAULT_DEDUP_RADIUS_M = 250.0
@@ -72,7 +77,7 @@ def should_merge_report(
     dist_m = haversine_meters(incident.lat, incident.lng, report.lat, report.lng)
     if dist_m > radius_m:
         return False
-    delta_min = abs((report.reported_at - incident.reported_at).total_seconds()) / 60.0
+    delta_min = abs((_as_utc(report.reported_at) - _as_utc(incident.reported_at)).total_seconds()) / 60.0
     return delta_min <= time_window_min
 
 

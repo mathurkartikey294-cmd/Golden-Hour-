@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "@/lib/api";
 import {
   DEFAULT_SCENE_COORDS,
@@ -86,10 +86,15 @@ export default function CallerPage() {
   const [audioLabel, setAudioLabel] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [incidentId, setIncidentId] = useState<string | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const readerTokenRef = useRef(0);
 
   const handleAudioPick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    readerTokenRef.current += 1;
+    const token = readerTokenRef.current;
     if (!file) {
       setAudioBase64(null);
       setAudioMimeType("");
@@ -103,6 +108,7 @@ export default function CallerPage() {
     }
     const reader = new FileReader();
     reader.onload = () => {
+      if (token !== readerTokenRef.current) return;
       if (typeof reader.result === "string") {
         setAudioBase64(reader.result);
         setAudioMimeType(file.type || "audio/wav");
@@ -111,6 +117,7 @@ export default function CallerPage() {
       }
     };
     reader.onerror = () => {
+      if (token !== readerTokenRef.current) return;
       setErrorMsg("Could not read voice file — you can still submit with text/buttons.");
     };
     reader.readAsDataURL(file);
@@ -147,6 +154,22 @@ export default function CallerPage() {
     e.preventDefault();
     setSubmitting(true);
     setErrorMsg(null);
+    setStatusNote(null);
+    setIncidentId(null);
+
+    const hasQuickAnswer =
+      injuryTags.length > 0 ||
+      canWalk !== null ||
+      unresponsive !== null ||
+      abnormalBreathing !== null ||
+      heavyBleeding !== null ||
+      airwayCompromised !== null ||
+      uncontrolledBleeding !== null;
+    if (!text.trim() && !audioBase64 && !hasQuickAnswer) {
+      setErrorMsg("Please describe what happened, attach a voice note, or tap a quick answer.");
+      setSubmitting(false);
+      return;
+    }
 
     const trimmedLat = lat.trim();
     const trimmedLng = lng.trim();
@@ -188,9 +211,16 @@ export default function CallerPage() {
           uncontrolled_bleeding: uncontrolledBleeding,
         });
         setIncidentId(res.incident.id);
+        setStatusNote(
+          res.used_voice_fallback
+            ? "Voice could not be transcribed clearly — your text/button details were still sent."
+            : null,
+        );
+        readerTokenRef.current += 1;
         setAudioBase64(null);
         setAudioMimeType("");
         setAudioLabel(null);
+        if (audioInputRef.current) audioInputRef.current.value = "";
       } else {
         const res = await api.submitIntakeText({
           text: text.trim(),
@@ -251,6 +281,7 @@ export default function CallerPage() {
             </summary>
             <div className="stack" style={{ marginTop: "8px", gap: "6px" }}>
               <input
+                ref={audioInputRef}
                 type="file"
                 accept="audio/*"
                 aria-label="Upload optional voice note"
@@ -267,9 +298,11 @@ export default function CallerPage() {
                     type="button"
                     className="btn btn-chip"
                     onClick={() => {
+                      readerTokenRef.current += 1;
                       setAudioBase64(null);
                       setAudioMimeType("");
                       setAudioLabel(null);
+                      if (audioInputRef.current) audioInputRef.current.value = "";
                     }}
                   >
                     Remove
@@ -500,6 +533,7 @@ export default function CallerPage() {
           <div style={{ fontSize: "20px", fontWeight: 800 }}>
             Incident ID: {incidentId}
           </div>
+          {statusNote && <div className="alert alert-warn">{statusNote}</div>}
           <div className="alert alert-danger">
             <strong>Please call 112 immediately</strong> if you have not already spoken to
             emergency services.

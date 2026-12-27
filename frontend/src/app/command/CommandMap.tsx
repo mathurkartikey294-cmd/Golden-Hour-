@@ -109,7 +109,7 @@ export default function CommandMap({
               [hosp.lat, hosp.lng],
             ],
             {
-              color: a.call_hospital ? "#dc2626" : color,
+              color: a.call_hospital || hosp.status === "UNKNOWN" ? "#dc2626" : color,
               weight: victim?.unstable ? 4 : 3,
               opacity: 0.85,
             },

@@ -43,6 +43,7 @@ from contracts.schemas import (
     IntakeReport,
     LiveEvent,
     NeuroMode,
+    Priority,
     SplitIncidentRequest,
     TriageSource,
     TriageUpdateRequest,
@@ -649,7 +650,7 @@ class StateStore:
         )
         neuro_mode = (
             NeuroMode(ov.neuro_mode)
-            if ov.neuro_mode
+            if ov.neuro_mode and ("neuro" in caps or ov.neuro_mode == NeuroMode.UNAVAILABLE.value)
             else (NeuroMode.IN_HOUSE if "neuro" in caps else NeuroMode.UNAVAILABLE)
         )
         shift_updated_at = (
@@ -718,11 +719,14 @@ class StateStore:
             er_load = cur.er_load
             neuro_mode = cur.neuro_mode
 
+            free_bays_override = cur.free_resus_bays_override
             if action == HospitalRespondAction.ACCEPT:
                 # ADR-006 Option (b): clear only NO_BAY and UNKNOWN; keep CT_DOWN/NO_NEURO.
                 no_bay, no_bay_at = False, None
                 unknown, unknown_at = False, None
                 er_load = ERLoad.GREEN.value
+                if free_bays_override == 0:
+                    free_bays_override = None
             elif action == HospitalRespondAction.NO_BAY:
                 no_bay, no_bay_at = True, now_iso
                 unknown, unknown_at = False, None
@@ -750,7 +754,7 @@ class StateStore:
                     last_note=note,
                     er_load=er_load,
                     neuro_mode=neuro_mode,
-                    free_resus_bays_override=cur.free_resus_bays_override,
+                    free_resus_bays_override=free_bays_override,
                     shift_updated_at=cur.shift_updated_at,
                 )
             )
@@ -777,27 +781,51 @@ class StateStore:
         now_iso = utc_now().isoformat()
         with self._lock:
             cur = self.get_hospital_override(hospital_id)
-            no_bay = req.er_load == ERLoad.RED
-            ct_down = not req.ct_available
-            no_neuro = req.neuro_mode == NeuroMode.UNAVAILABLE
+            provided = req.model_fields_set
+            # Partial heartbeats must not silently wipe active CT_DOWN / NO_NEURO / NO_BAY overrides.
+            if "er_load" in provided:
+                er_load = req.er_load.value
+                no_bay = req.er_load == ERLoad.RED
+                no_bay_at = now_iso if no_bay else None
+            else:
+                er_load = cur.er_load
+                no_bay = cur.no_bay
+                no_bay_at = cur.no_bay_at
+
+            if "ct_available" in provided:
+                ct_down = not req.ct_available
+                ct_down_at = now_iso if ct_down else None
+            else:
+                ct_down = cur.ct_down
+                ct_down_at = cur.ct_down_at
+
+            if "neuro_mode" in provided:
+                neuro_mode = req.neuro_mode.value
+                no_neuro = req.neuro_mode == NeuroMode.UNAVAILABLE
+                no_neuro_at = now_iso if no_neuro else None
+            else:
+                neuro_mode = cur.neuro_mode
+                no_neuro = cur.no_neuro
+                no_neuro_at = cur.no_neuro_at
+
             ov = self._save_override(
                 HospitalOverride(
                     hospital_id=hospital_id,
                     no_bay=no_bay,
-                    no_bay_at=now_iso if no_bay else None,
+                    no_bay_at=no_bay_at,
                     ct_down=ct_down,
-                    ct_down_at=now_iso if ct_down else None,
+                    ct_down_at=ct_down_at,
                     no_neuro=no_neuro,
-                    no_neuro_at=now_iso if no_neuro else None,
+                    no_neuro_at=no_neuro_at,
                     unknown=False,
                     unknown_at=None,
                     last_incident_id=cur.last_incident_id,
                     last_note=req.note or "shift_heartbeat",
-                    er_load=req.er_load.value,
-                    neuro_mode=req.neuro_mode.value,
+                    er_load=er_load,
+                    neuro_mode=neuro_mode,
                     free_resus_bays_override=(
                         req.free_resus_bays
-                        if req.free_resus_bays is not None
+                        if "free_resus_bays" in provided and req.free_resus_bays is not None
                         else cur.free_resus_bays_override
                     ),
                     shift_updated_at=now_iso,
@@ -810,10 +838,11 @@ class StateStore:
                 actor_id=req.actor_id,
                 note=req.note or "shift_heartbeat",
                 payload={
-                    "er_load": req.er_load.value,
-                    "ct_available": req.ct_available,
-                    "neuro_mode": req.neuro_mode.value,
+                    "er_load": er_load,
+                    "ct_available": not ct_down,
+                    "neuro_mode": neuro_mode,
                     "free_resus_bays": req.free_resus_bays,
+                    "fields_set": sorted(provided),
                 },
             )
             return self._apply_override(seed, ov), ov
@@ -924,74 +953,96 @@ class StateStore:
     ) -> tuple[Ambulance, Assignment | None]:
         """Update ambulance position/availability and linked assignment status."""
         with self._lock:
-            amb = self.get_ambulance(ambulance_id)
-            updated_amb = amb.model_copy(
-                update={
-                    "lat": req.lat if req.lat is not None else amb.lat,
-                    "lng": req.lng if req.lng is not None else amb.lng,
-                    "available_at": req.available_at if req.available_at is not None else amb.available_at,
-                }
-            )
-            now_iso = utc_now().isoformat()
-            self._conn.execute(
-                "UPDATE ambulances SET payload_json = ?, updated_at = ? WHERE id = ?",
-                (updated_amb.model_dump_json(), now_iso, ambulance_id),
-            )
-
-            target_row: sqlite3.Row | None = None
-            if req.victim_id is not None:
-                target_row = self._conn.execute(
-                    "SELECT incident_id, payload_json FROM assignments WHERE victim_id = ?",
-                    (req.victim_id,),
-                ).fetchone()
-            else:
-                rows = self._conn.execute(
-                    "SELECT incident_id, payload_json FROM assignments ORDER BY updated_at DESC"
-                ).fetchall()
-                for row in rows:
-                    a = Assignment.model_validate_json(row["payload_json"])
-                    if a.ambulance_id == ambulance_id:
-                        target_row = row
-                        break
-
-            updated_assignment: Assignment | None = None
-            if target_row is not None:
-                current_assignment = Assignment.model_validate_json(target_row["payload_json"])
-                if current_assignment.ambulance_id != ambulance_id:
-                    raise ValueError(
-                        f"Victim '{current_assignment.victim_id}' is assigned to "
-                        f"'{current_assignment.ambulance_id}', not '{ambulance_id}'."
-                    )
-                if (
-                    current_assignment.status == AssignmentStatus.ARRIVED
-                    and req.status != AssignmentStatus.ARRIVED
-                ):
-                    raise RuntimeError(
-                        f"Assignment for victim '{current_assignment.victim_id}' is ARRIVED and cannot revert."
-                    )
-                eta_rem = (
-                    req.eta_hospital_remaining_min
-                    if req.eta_hospital_remaining_min is not None
-                    else current_assignment.eta_hospital_remaining_min
-                )
-                route_locked = req.status == AssignmentStatus.ARRIVED or (
-                    req.status == AssignmentStatus.EN_ROUTE_HOSPITAL
-                    and eta_rem is not None
-                    and eta_rem < self.config.route_lock_min
-                )
-                updated_assignment = current_assignment.model_copy(
+            try:
+                amb = self.get_ambulance(ambulance_id)
+                updated_amb = amb.model_copy(
                     update={
-                        "status": req.status,
-                        "eta_hospital_remaining_min": eta_rem,
-                        "route_locked": route_locked,
+                        "lat": req.lat if req.lat is not None else amb.lat,
+                        "lng": req.lng if req.lng is not None else amb.lng,
+                        "available_at": req.available_at if req.available_at is not None else amb.available_at,
                     }
                 )
+                now_iso = utc_now().isoformat()
+
+                target_row: sqlite3.Row | None = None
+                if req.victim_id is not None:
+                    target_row = self._conn.execute(
+                        "SELECT incident_id, payload_json FROM assignments WHERE victim_id = ?",
+                        (req.victim_id,),
+                    ).fetchone()
+                    if target_row is None:
+                        raise KeyError(f"Assignment for victim '{req.victim_id}' not found.")
+                else:
+                    rows = self._conn.execute(
+                        "SELECT incident_id, payload_json FROM assignments ORDER BY updated_at DESC"
+                    ).fetchall()
+                    active_matches: list[tuple[int, sqlite3.Row]] = []
+                    arrived_matches: list[tuple[int, sqlite3.Row]] = []
+                    for row in rows:
+                        a = Assignment.model_validate_json(row["payload_json"])
+                        if a.ambulance_id == ambulance_id:
+                            if a.status == AssignmentStatus.ARRIVED:
+                                arrived_matches.append((a.trip_number, row))
+                            else:
+                                active_matches.append((a.trip_number, row))
+                    if active_matches:
+                        active_matches.sort(key=lambda pair: pair[0])
+                        target_row = active_matches[0][1]
+                    elif arrived_matches:
+                        arrived_matches.sort(key=lambda pair: pair[0], reverse=True)
+                        target_row = arrived_matches[0][1]
+
+                updated_assignment: Assignment | None = None
+                if target_row is not None:
+                    current_assignment = Assignment.model_validate_json(target_row["payload_json"])
+                    if current_assignment.ambulance_id != ambulance_id:
+                        raise ValueError(
+                            f"Victim '{current_assignment.victim_id}' is assigned to "
+                            f"'{current_assignment.ambulance_id}', not '{ambulance_id}'."
+                        )
+                    if (
+                        current_assignment.status == AssignmentStatus.ARRIVED
+                        and req.status != AssignmentStatus.ARRIVED
+                    ):
+                        raise RuntimeError(
+                            f"Assignment for victim '{current_assignment.victim_id}' is ARRIVED and cannot revert."
+                        )
+                    eta_rem = (
+                        req.eta_hospital_remaining_min
+                        if req.eta_hospital_remaining_min is not None
+                        else current_assignment.eta_hospital_remaining_min
+                    )
+                    route_locked = (
+                        bool(current_assignment.route_locked)
+                        or req.status == AssignmentStatus.ARRIVED
+                        or (
+                            req.status == AssignmentStatus.EN_ROUTE_HOSPITAL
+                            and eta_rem is not None
+                            and eta_rem < self.config.route_lock_min
+                        )
+                    )
+                    updated_assignment = current_assignment.model_copy(
+                        update={
+                            "status": req.status,
+                            "eta_hospital_remaining_min": eta_rem,
+                            "route_locked": route_locked,
+                        }
+                    )
+
                 self._conn.execute(
-                    "UPDATE assignments SET payload_json = ?, updated_at = ? WHERE victim_id = ?",
-                    (updated_assignment.model_dump_json(), now_iso, updated_assignment.victim_id),
+                    "UPDATE ambulances SET payload_json = ?, updated_at = ? WHERE id = ?",
+                    (updated_amb.model_dump_json(), now_iso, ambulance_id),
                 )
-            self._conn.commit()
-            return updated_amb, updated_assignment
+                if updated_assignment is not None:
+                    self._conn.execute(
+                        "UPDATE assignments SET payload_json = ?, updated_at = ? WHERE victim_id = ?",
+                        (updated_assignment.model_dump_json(), now_iso, updated_assignment.victim_id),
+                    )
+                self._conn.commit()
+                return updated_amb, updated_assignment
+            except Exception:
+                self._conn.rollback()
+                raise
 
     # --- Incidents, Dedup, Split, Victims & Assignments ---
 
@@ -1094,8 +1145,9 @@ class StateStore:
             used_ids = {v.id for v in victims}
             added_victims: list[Victim] = []
 
-            # Add provisional unknown-vital placeholders only when max count increased.
-            next_idx = len(victims) + 1
+            # Add safe unknown-vital YELLOW placeholders when max count increases.
+            existing_count = len(victims)
+            next_idx = existing_count + 1
             while len(victims) < merged.victim_count:
                 vid = _next_unique_victim_id(merged.id, used_ids, next_idx)
                 new_victim = triage_victim(
@@ -1107,18 +1159,62 @@ class StateStore:
                 added_victims.append(new_victim)
                 next_idx += 1
 
+            # Escalate blank BYSTANDER slots when a second witness adds observations for an
+            # existing label (e.g. Caller 1 sent observations=[] -> all blank YELLOW).
+            # Never overwrite PARAMEDIC records and never clone V1's red flag onto a brand-new slot.
+            updated_bystander_victims: list[Victim] = []
+            by_suffix = {
+                victims[i].id.rsplit("-", 1)[-1].upper(): i for i in range(existing_count)
+            }
+            for obs in report.observations:
+                suffix = obs.label.strip().upper()
+                idx_pos = by_suffix.get(suffix)
+                if idx_pos is None:
+                    continue
+                cur_v = victims[idx_pos]
+                if (
+                    cur_v.triage_source == TriageSource.PARAMEDIC
+                    or cur_v.injury_tags
+                    or cur_v.priority == Priority.RED
+                ):
+                    continue
+                has_info = bool(obs.injury_tags) or any(
+                    v is not None
+                    for v in (
+                        obs.can_walk,
+                        obs.unresponsive,
+                        obs.abnormal_breathing,
+                        obs.heavy_bleeding,
+                        obs.airway_compromised,
+                        obs.uncontrolled_bleeding,
+                    )
+                )
+                if has_info:
+                    escalated = triage_observation(cur_v.id, obs)
+                    victims[idx_pos] = escalated
+                    updated_bystander_victims.append(escalated)
+
             updated_incident = merged.model_copy(update={"victims": victims})
             now_iso = utc_now().isoformat()
-            self._conn.execute(
-                "UPDATE incidents SET payload_json = ?, updated_at = ? WHERE id = ?",
-                (updated_incident.model_dump_json(), now_iso, updated_incident.id),
-            )
-            for v in added_victims:
+            try:
                 self._conn.execute(
-                    "INSERT INTO victims (id, incident_id, payload_json, updated_at) VALUES (?, ?, ?, ?)",
-                    (v.id, updated_incident.id, v.model_dump_json(), now_iso),
+                    "UPDATE incidents SET payload_json = ?, updated_at = ? WHERE id = ?",
+                    (updated_incident.model_dump_json(), now_iso, updated_incident.id),
                 )
-            self._conn.commit()
+                for v in added_victims:
+                    self._conn.execute(
+                        "INSERT INTO victims (id, incident_id, payload_json, updated_at) VALUES (?, ?, ?, ?)",
+                        (v.id, updated_incident.id, v.model_dump_json(), now_iso),
+                    )
+                for v in updated_bystander_victims:
+                    self._conn.execute(
+                        "UPDATE victims SET payload_json = ?, updated_at = ? WHERE id = ?",
+                        (v.model_dump_json(), now_iso, v.id),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
             return updated_incident, True
 
     def split_incident(
@@ -1129,6 +1225,8 @@ class StateStore:
         """Dispatcher SPLIT (Rule 9): move selected victims into a new child incident."""
         with self._lock:
             parent = self.get_incident(incident_id)
+            if parent.status == IncidentStatus.RESOLVED:
+                raise ValueError(f"Cannot split resolved incident '{incident_id}'.")
             parent_victim_ids = {v.id for v in parent.victims}
 
             moved_ids: list[str] = []
@@ -1177,38 +1275,55 @@ class StateStore:
                 }
             )
 
-            self._conn.execute(
-                "UPDATE incidents SET payload_json = ?, updated_at = ? WHERE id = ?",
-                (updated_parent.model_dump_json(), now_iso, updated_parent.id),
-            )
-            self._conn.execute(
-                "INSERT INTO incidents (id, payload_json, updated_at) VALUES (?, ?, ?)",
-                (child.id, child.model_dump_json(), now_iso),
-            )
-            for vid in moved_ids:
+            try:
                 self._conn.execute(
-                    "UPDATE victims SET incident_id = ?, updated_at = ? WHERE id = ?",
-                    (child.id, now_iso, vid),
+                    "UPDATE incidents SET payload_json = ?, updated_at = ? WHERE id = ?",
+                    (updated_parent.model_dump_json(), now_iso, updated_parent.id),
                 )
-                row = self._conn.execute(
-                    "SELECT payload_json FROM assignments WHERE victim_id = ?",
-                    (vid,),
-                ).fetchone()
-                if row is not None:
-                    assignment = Assignment.model_validate_json(row["payload_json"])
-                    if assignment.status == AssignmentStatus.ARRIVED:
-                        # Keep ARRIVED history locked on the child incident.
-                        self._conn.execute(
-                            "UPDATE assignments SET incident_id = ?, updated_at = ? WHERE victim_id = ?",
-                            (child.id, now_iso, vid),
-                        )
-                    else:
-                        self._conn.execute(
-                            "DELETE FROM assignments WHERE victim_id = ?",
-                            (vid,),
-                        )
-            self._conn.commit()
-            return updated_parent, child, moved_ids
+                self._conn.execute(
+                    "INSERT INTO incidents (id, payload_json, updated_at) VALUES (?, ?, ?)",
+                    (child.id, child.model_dump_json(), now_iso),
+                )
+                for vid in moved_ids:
+                    self._conn.execute(
+                        "UPDATE victims SET incident_id = ?, updated_at = ? WHERE id = ?",
+                        (child.id, now_iso, vid),
+                    )
+                    row = self._conn.execute(
+                        "SELECT payload_json FROM assignments WHERE victim_id = ?",
+                        (vid,),
+                    ).fetchone()
+                    if row is not None:
+                        assignment = Assignment.model_validate_json(row["payload_json"])
+                        if assignment.status in {
+                            AssignmentStatus.ARRIVED,
+                            AssignmentStatus.EN_ROUTE_HOSPITAL,
+                            AssignmentStatus.AT_SCENE,
+                            AssignmentStatus.EN_ROUTE_SCENE,
+                        }:
+                            # Preserve in-flight / locked / arrived assignments on the child incident.
+                            self._conn.execute(
+                                "UPDATE assignments SET incident_id = ?, updated_at = ? WHERE victim_id = ?",
+                                (child.id, now_iso, vid),
+                            )
+                        else:
+                            self._conn.execute(
+                                "DELETE FROM assignments WHERE victim_id = ?",
+                                (vid,),
+                            )
+                self._conn.commit()
+                self.record_override_audit(
+                    hospital_id="SYSTEM",
+                    action="INCIDENT_SPLIT",
+                    incident_id=parent.id,
+                    actor_id="dispatcher",
+                    note=f"child={child.id};moved={len(moved_ids)}",
+                    payload={"child_incident_id": child.id, "moved_victim_ids": moved_ids},
+                )
+                return updated_parent, child, moved_ids
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def list_incidents(self) -> list[Incident]:
         with self._lock:
@@ -1344,6 +1459,56 @@ class StateStore:
             previous = self.get_assignments(incident_id)
             prev_by_victim = {a.victim_id: a.hospital_id for a in previous}
             force = force_reevaluate_victims or set()
+
+            # Account for active assignments across other OPEN/ACTIVE incidents so concurrent
+            # opposite-carriageway crashes don't double-book ambulances or ignore occupied bays.
+            other_bay_usage: dict[str, int] = {}
+            other_amb_busy_until: dict[str, float] = {}
+            for other in self.list_incidents():
+                if other.id == incident_id or other.status not in {
+                    IncidentStatus.OPEN,
+                    IncidentStatus.ACTIVE,
+                }:
+                    continue
+                for a in self.get_assignments(other.id):
+                    if a.status != AssignmentStatus.ARRIVED:
+                        other_bay_usage[a.hospital_id] = other_bay_usage.get(a.hospital_id, 0) + 1
+                        busy_min = max(a.total_min, a.eta_scene_min + a.loading_min + a.drive_min)
+                        prev_busy = other_amb_busy_until.get(a.ambulance_id, 0.0)
+                        if busy_min > prev_busy:
+                            other_amb_busy_until[a.ambulance_id] = busy_min
+
+            if other_bay_usage:
+                hospitals = [
+                    h.model_copy(
+                        update={"free_resus_bays": max(0, h.free_resus_bays - other_bay_usage.get(h.id, 0))}
+                    )
+                    if other_bay_usage.get(h.id, 0) > 0
+                    else h
+                    for h in hospitals
+                ]
+            if other_amb_busy_until:
+                inc_ts = (
+                    incident.reported_at.replace(tzinfo=timezone.utc)
+                    if incident.reported_at.tzinfo is None
+                    else incident.reported_at.astimezone(timezone.utc)
+                )
+                adjusted_ambs: list[Ambulance] = []
+                for amb in ambulances:
+                    busy_min = other_amb_busy_until.get(amb.id)
+                    if busy_min:
+                        busy_until = inc_ts + timedelta(minutes=busy_min)
+                        amb_ts = (
+                            amb.available_at.replace(tzinfo=timezone.utc)
+                            if amb.available_at.tzinfo is None
+                            else amb.available_at.astimezone(timezone.utc)
+                        )
+                        adjusted_ambs.append(
+                            amb.model_copy(update={"available_at": max(amb_ts, busy_until)})
+                        )
+                    else:
+                        adjusted_ambs.append(amb)
+                ambulances = adjusted_ambs
 
             if optimizer_fn is None or optimizer_fn is default_optimize:
                 jams = self.get_road_jam_overrides(incident_id)

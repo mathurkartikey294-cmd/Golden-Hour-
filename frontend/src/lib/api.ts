@@ -26,20 +26,51 @@ export const API_BASE_URL = (
 ).replace(/\/+$/, "");
 
 export const WS_URL =
-  process.env.NEXT_PUBLIC_WS_URL ?? "ws://localhost:8000/live";
+  process.env.NEXT_PUBLIC_WS_URL ??
+  `${API_BASE_URL.replace(/^http/i, "ws")}/live`;
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem("gh_auth_token");
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) window.sessionStorage.setItem("gh_auth_token", token);
+    else window.sessionStorage.removeItem("gh_auth_token");
+  } catch {
+    // Ignore storage errors in restricted browsing modes.
+  }
+}
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getAuthToken();
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers ?? {}),
     },
     cache: "no-store",
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+    throw new ApiError(res.status, `HTTP ${res.status}: ${text || res.statusText}`);
   }
   return (await res.json()) as T;
 }
