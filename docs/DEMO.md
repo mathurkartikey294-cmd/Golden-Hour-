@@ -91,8 +91,18 @@ Invoke-RestMethod -Method Post http://localhost:8000/chaos -ContentType "applica
 
 | Run # | Date | Runner | Backend + Frontend Clean? | Twists Passed? | Notes |
 |---|---|---|---|---|---|
-| 1 | 2026-12-27 | Automated live `uvicorn` (API only) | Backend PASS (UI pending human click-through) | [x] | `inc=INC-40B24EA5`, `locked=SIM-H08`, `events=10`, `alerts=2`, fallback intake, dedup max/conflict, opposite-lane separate, `/first-aid` placeholders, START override, `<5m` lock + heartbeat CT=OFF, `HOSPITAL_SILENT`→`UNKNOWN`, `ROAD_JAM`, `/audit/overrides`, `/demo/reset` |
+| 1 | 2026-12-27 | Automated live `uvicorn` (API only) | Backend PASS (UI build verified in PR #19; human click-through pending) | [x] | `inc=INC-40B24EA5`, `locked=SIM-H08`, `events=10`, `alerts=2`, fallback intake, dedup max/conflict, opposite-lane separate, `/first-aid` placeholders, START override, `<5m` lock + heartbeat CT=OFF, `HOSPITAL_SILENT`→`UNKNOWN`, `ROAD_JAM`, `/audit/overrides`, `/demo/reset` |
 | 2 | 2026-12-27 | Automated live `uvicorn` (API only) | Backend PASS (UI pending human click-through) | [x] | `inc=INC-4F33D84A`, `locked=SIM-H08`, `events=10`, `alerts=2` |
 | 3 | 2026-12-27 | Automated live `uvicorn` (API only) | Backend PASS (UI pending human click-through) | [x] | `inc=INC-3CD83416`, `locked=SIM-H08`, `events=10`, `alerts=2` |
 
-> Note: Automated 3× live `uvicorn` API verification passed without edits. Full stage `T13` acceptance still requires: human `.env` keys (if demonstrating live Gemini/Telegram), WHO / Indian Red Cross text in `data/first_aid.json`, and 1 visual browser/phone run (`npm run dev`).
+### Local Verification Snapshot (2026-12-27)
+
+- **Post-merge (`PRs #12-#17` + RBAC polish) full backend `pytest` (Python `3.12.15` `.venv`, `ortools==9.15.6755`, `fastapi==0.168.5`, `google-genai==3.12.0`, `python-telegram-bot==22.8`):** **`296 passed`** (`backend/tests`) + **`7 passed`** (`sim/test_run_comparison.py`).
+- **Pre-merge (`0d2e867`, PR #19) live `uvicorn` + `WS /live` + frontend `next build`:** `278 passed`, `WS /live -> CONNECTED (SIMULATED)`, `npm install && npm run build` (`Next.js 15.5.31`, `Compiled successfully in 37.5s`, `9/9` static pages generated).
+- **Read-only compliance check:** `data/first_aid.json` contains `9` entries (`fallback` + `8` protocols), all strictly `TODO_VERIFIED_TEXT`.
+- **`T01` status:** **DONE** (Kartikey, Attishay delegated, and Pushpit via PR #17 all approved).
+
+**Still Open Before Final Stage `T13` Sign-Off (Human-Only):**
+- **Missing `.env` / secrets:** copy `.env.example` → `.env` for live Gemini/Telegram (offline fallback tested and working).
+- **Human-verified first-aid text:** replace `TODO_VERIFIED_TEXT` in `data/first_aid.json` with WHO / Indian Red Cross text + source URLs before making any medical-text claim.
+- **1 human browser/phone click-through (`npm run dev`)** with live devices before going on stage.
